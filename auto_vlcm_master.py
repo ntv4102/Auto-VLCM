@@ -784,8 +784,9 @@ class ModernAutoVLCMGUI:
     def __init__(self, root):
         self.root = root
         self.root.title("Auto Võ Lâm Chi Mộng / Mộng Chí Tôn - Pro Edition (Background)")
-        self.root.geometry("700x820")
-        self.root.resizable(False, False)
+        self.root.geometry("980x760")
+        self.root.minsize(900, 680)
+        self.root.resizable(True, True)
 
         self.selected_hwnd = None
         self.engine = None
@@ -867,302 +868,275 @@ class ModernAutoVLCMGUI:
     def setup_ui(self):
         style = ttk.Style()
         style.theme_use("clam")
+        style.configure("TButton", font=("Segoe UI", 9), padding=(10, 6))
+        style.configure("TCheckbutton", font=("Segoe UI", 9), padding=(2, 3))
+        style.configure("TRadiobutton", font=("Segoe UI", 9), padding=(2, 3))
+        style.configure("TLabel", font=("Segoe UI", 9))
+        style.configure("TLabelframe", padding=(10, 8))
+        style.configure("TLabelframe.Label", font=("Segoe UI", 9, "bold"))
+        style.configure("TNotebook.Tab", font=("Segoe UI", 9, "bold"), padding=(14, 8))
+        self.root.configure(bg="#eef2f7")
 
-        # Header Frame
-        admin_flag = "[QUYỀN ADMIN]" if is_admin() else "[KHÔNG CÓ ADMIN - NÊN CHẠY ADMIN]"
-        admin_col = "#38bdf8" if is_admin() else "#fbbf24"
+        def card(parent, title):
+            frame = ttk.LabelFrame(parent, text=f" {title} ")
+            frame.pack(fill="x", pady=(0, 10))
+            return frame
 
-        header = tk.Frame(self.root, bg="#0f172a", pady=10)
+        def hint(parent, text, wrap=620):
+            ttk.Label(parent, text=text, foreground="#64748b", wraplength=wrap, justify="left").pack(anchor="w", pady=(2, 6))
+
+        # Header gọn: tiêu đề bên trái, trạng thái bên phải.
+        admin_flag = "Admin" if is_admin() else "Nên chạy Admin"
+        header = tk.Frame(self.root, bg="#0f172a", padx=14, pady=10)
         header.pack(fill="x")
-
-        tk.Label(
-            header,
-            text=f"AUTO VLCM / MỘNG CHÍ TÔN - PRO EDITION {admin_flag}",
-            font=("Segoe UI", 12, "bold"),
-            fg=admin_col,
-            bg="#0f172a"
-        ).pack()
-
+        tk.Label(header, text="AUTO VLCM", font=("Segoe UI", 15, "bold"), fg="#f8fafc", bg="#0f172a").pack(side="left")
+        tk.Label(header, text=f"  {admin_flag}", font=("Segoe UI", 9, "bold"), fg="#38bdf8" if is_admin() else "#fbbf24", bg="#0f172a").pack(side="left", pady=(5, 0))
         self.lbl_status = tk.Label(
             header,
-            text="Trạng thái: ĐANG CHỜ (F9: Bắt đầu | F10: Dừng | F8: Về bãi train)",
+            text="Đang chờ  •  F9 Bắt đầu  •  F10 Dừng  •  F8 Về bãi train",
             font=("Segoe UI", 9, "bold"),
-            fg="#94a3b8",
-            bg="#0f172a"
+            fg="#cbd5e1",
+            bg="#0f172a",
         )
-        self.lbl_status.pack(pady=4)
+        self.lbl_status.pack(side="right", pady=(5, 0))
 
-        # 1. Khung chọn cửa sổ Game
-        win_frame = tk.LabelFrame(self.root, text=" 1. Kết Nối Cửa Sổ Game (Chạy ngầm không chiếm chuột) ", font=("Segoe UI", 9, "bold"), padx=10, pady=8)
-        win_frame.pack(fill="x", padx=10, pady=5)
+        main = tk.Frame(self.root, bg="#eef2f7", padx=10, pady=10)
+        main.pack(fill="both", expand=True)
 
-        f_select = tk.Frame(win_frame)
-        f_select.pack(fill="x", pady=2)
-        tk.Label(f_select, text="Chọn Game:").pack(side="left")
-        self.cb_windows = ttk.Combobox(f_select, state="readonly", width=45)
-        self.cb_windows.pack(side="left", padx=5, fill="x", expand=True)
+        # Cột điều khiển luôn nhìn thấy: chọn game, chạy/dừng và thao tác nhanh.
+        left = tk.Frame(main, bg="#eef2f7", width=310)
+        left.pack(side="left", fill="y", padx=(0, 10))
+        left.pack_propagate(False)
+
+        win_card = card(left, "1. Cửa sổ game")
+        ttk.Label(win_card, text="Chọn đúng cửa sổ VLCM đang mở:").pack(anchor="w")
+        self.cb_windows = ttk.Combobox(win_card, state="readonly")
+        self.cb_windows.pack(fill="x", pady=(4, 6))
         self.cb_windows.bind("<<ComboboxSelected>>", self.on_window_selected)
+        ttk.Button(win_card, text="Làm mới danh sách", command=self.refresh_window_list).pack(fill="x")
 
-        ttk.Button(f_select, text="🔄 Làm mới", command=self.refresh_window_list).pack(side="right")
-
-        f_test = tk.Frame(win_frame)
-        f_test.pack(fill="x", pady=4)
-        ttk.Button(f_test, text="📸 Chụp ảnh cửa sổ", command=self.btn_capture_test).pack(side="left", padx=2, expand=True, fill="x")
-        ttk.Button(f_test, text="🔍 Tự Nhận Diện Skill Bar", command=self.btn_auto_detect_skills).pack(side="left", padx=2, expand=True, fill="x")
-        ttk.Button(f_test, text="🧪 Thử Click Nhiệm Vụ", command=self.btn_test_click_quest).pack(side="left", padx=2, expand=True, fill="x")
-
-        # 2. Notebook chia các Tab tính năng chuyên nghiệp
-        notebook = ttk.Notebook(self.root)
-        notebook.pack(fill="both", expand=True, padx=10, pady=5)
-
-        tab_skills = ttk.Frame(notebook, padding=10)
-        tab_quest = ttk.Frame(notebook, padding=10)
-        tab_train = ttk.Frame(notebook, padding=10)
-        tab_coords = ttk.Frame(notebook, padding=10)
-        tab_log = ttk.Frame(notebook, padding=10)
-
-        notebook.add(tab_skills, text=" ⚔ Môn Phái & Combo Skill ")
-        notebook.add(tab_quest, text=" 📜 Nhiệm Vụ ")
-        notebook.add(tab_train, text=" 🧭 Bãi Train ")
-        notebook.add(tab_coords, text=" 🎯 Tọa Độ Tự Động ")
-        notebook.add(tab_log, text=" 📋 Nhật Ký ")
-
-        # ==================== TAB SKILLS & MÔN PHÁI ====================
-        f_sect = tk.Frame(tab_skills)
-        f_sect.pack(fill="x", pady=4)
-        tk.Label(f_sect, text="Chọn Môn Phái:", font=("Segoe UI", 9, "bold")).pack(side="left")
-
-        self.cb_sects = ttk.Combobox(f_sect, values=list(self.sects_data.keys()), state="readonly", width=20)
-        self.cb_sects.set(self.config.get("selected_sect", "Bạch Đà Sơn"))
-        self.cb_sects.pack(side="left", padx=8)
-        self.cb_sects.bind("<<ComboboxSelected>>", self.on_sect_changed)
-
-        self.lbl_sect_desc = tk.Label(tab_skills, text="", fg="#0284c7", anchor="w", justify="left")
-        self.lbl_sect_desc.pack(fill="x", pady=2)
-
-        # Khung chọn nhiều skill cùng lúc
-        skill_box = tk.LabelFrame(tab_skills, text=" Danh Sách Kỹ Năng - Chọn Nhiều Skill Để Combo (Xoay Tua Tự Động) ", font=("Segoe UI", 9, "bold"), padx=10, pady=8)
-        skill_box.pack(fill="both", expand=True, pady=6)
-
-        self.skill_vars = {}
-        self.skill_delay_entries = {}
-        self.skill_frames = []
-
-        self.rebuild_skill_list(skill_box)
-
-        # Tùy chọn đánh quái
-        f_opt = tk.Frame(tab_skills)
-        f_opt.pack(fill="x", pady=4)
-        self.var_auto_attack = tk.BooleanVar(value=self.config["auto_attack"])
-        ttk.Checkbutton(f_opt, text="Đánh quái tự động (Phím Z)", variable=self.var_auto_attack, command=self.update_cfg).pack(side="left")
-
-        self.var_pickup = tk.BooleanVar(value=self.config["auto_pickup"])
-        ttk.Checkbutton(f_opt, text="Tự nhặt đồ (Space)", variable=self.var_pickup, command=self.update_cfg).pack(side="left", padx=15)
-
-        self.var_hp = tk.BooleanVar(value=self.config["auto_hp"])
-        ttk.Checkbutton(f_opt, text="Bơm Máu", variable=self.var_hp, command=self.update_cfg).pack(side="left", padx=10)
-
-        self.var_mp = tk.BooleanVar(value=self.config["auto_mp"])
-        ttk.Checkbutton(f_opt, text="Bơm Mana", variable=self.var_mp, command=self.update_cfg).pack(side="left")
-
-        # Gán phím bơm máu/mana ngay trên giao diện (vd F1, F2, 6, 7), không cần sửa file config.
-        # Để trống nếu chưa muốn bơm: auto sẽ không tự đoán phím vì 1-5 đang là phím skill.
-        f_potion = tk.Frame(tab_skills)
-        f_potion.pack(fill="x", pady=4)
-        tk.Label(f_potion, text="Phím máu:").pack(side="left")
-        self.ent_hp_key = ttk.Entry(f_potion, width=6)
-        self.ent_hp_key.insert(0, str(self.config.get("hp_key", "")))
-        self.ent_hp_key.pack(side="left", padx=4)
-        self.ent_hp_key.bind("<FocusOut>", lambda e: self.update_cfg())
-
-        tk.Label(f_potion, text="Phím mana:").pack(side="left", padx=(10, 0))
-        self.ent_mp_key = ttk.Entry(f_potion, width=6)
-        self.ent_mp_key.insert(0, str(self.config.get("mp_key", "")))
-        self.ent_mp_key.pack(side="left", padx=4)
-        self.ent_mp_key.bind("<FocusOut>", lambda e: self.update_cfg())
-
-        tk.Label(f_potion, text="Chu kỳ bơm (giây):").pack(side="left", padx=(10, 0))
-        self.ent_potion_delay = ttk.Entry(f_potion, width=6)
-        self.ent_potion_delay.insert(0, str(self.config.get("potion_delay", 3.0)))
-        self.ent_potion_delay.pack(side="left", padx=4)
-        self.ent_potion_delay.bind("<FocusOut>", lambda e: self.update_cfg())
-
-        # ==================== TAB NHIỆM VỤ ====================
-        self.var_daily = tk.BooleanVar(value=self.config["auto_daily"])
-        ttk.Checkbutton(tab_quest, text="Tự động chạy tuần hoàn Nhiệm Vụ Ngày (20 vòng)", variable=self.var_daily, command=self.update_cfg).pack(anchor="w", pady=4)
-
-        f_dinfo = tk.Frame(tab_quest)
-        f_dinfo.pack(fill="x", pady=4)
-        tk.Label(f_dinfo, text="Số vòng tối đa:").pack(side="left")
-        self.sp_max_daily = ttk.Spinbox(f_dinfo, from_=1, to=100, width=5, command=self.update_cfg)
-        self.sp_max_daily.set(self.config["max_daily"])
-        self.sp_max_daily.pack(side="left", padx=5)
-
-        tk.Label(tab_quest, text="Cơ chế: Click dòng nhiệm vụ -> Chờ di chuyển -> Nhận/Trả thoại NPC.", fg="#64748b").pack(anchor="w", pady=4)
-        tk.Label(tab_quest, text="Tự động phát hiện kẹt màn hình (Motion Detection) để bấm lại dòng nhiệm vụ.", fg="#64748b").pack(anchor="w")
-
-        # ==================== TAB BÃI TRAIN & TỰ QUAY LẠI ====================
-        tk.Label(tab_train, text="Thiết Lập Bãi Train & Tự Quay Lại", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=3)
-
-        f_train_opts = tk.Frame(tab_train)
-        f_train_opts.pack(fill="x", pady=2)
-        self.var_auto_return_train = tk.BooleanVar(value=bool(self.config.get("auto_return_train", True)))
-        ttk.Checkbutton(f_train_opts, text="Tự động quay lại bãi train khi về thành", variable=self.var_auto_return_train, command=self.update_cfg).pack(side="left")
-        self.var_run_train_on_start = tk.BooleanVar(value=bool(self.config.get("run_train_on_start", False)))
-        ttk.Checkbutton(f_train_opts, text="Tự chạy về bãi train khi bấm Bắt Đầu [F9]", variable=self.var_run_train_on_start, command=self.update_cfg).pack(side="left", padx=15)
-
-        # Khung cài đặt Hồi Sinh (Cách 2: Tọa độ & Thanh Máu HP)
-        f_revive_box = tk.LabelFrame(tab_train, text=" 🛡️ Cơ Chế Hồi Sinh (Cách 2: Theo Tọa Độ & Thanh Máu HP - Không Cần Ảnh Mẫu) ", font=("Segoe UI", 9, "bold"), padx=8, pady=6)
-        f_revive_box.pack(fill="x", pady=6)
-
-        f_rev_sub = tk.Frame(f_revive_box)
-        f_rev_sub.pack(fill="x", pady=2)
-        self.var_auto_revive = tk.BooleanVar(value=bool(self.config.get("auto_revive", True)))
-        ttk.Checkbutton(f_rev_sub, text="Tự Hồi Sinh khi chết", variable=self.var_auto_revive, command=self.update_cfg).pack(side="left")
-
-        tk.Label(f_rev_sub, text="Tỷ lệ nút Hồi sinh (X / Y):").pack(side="left", padx=(15, 4))
-        self.ent_revive_x = ttk.Entry(f_rev_sub, width=6)
-        self.ent_revive_x.insert(0, str(self.config.get("revive_ratio_x", 0.46)))
-        self.ent_revive_x.pack(side="left", padx=2)
-        self.ent_revive_x.bind("<FocusOut>", lambda e: self.update_cfg())
-
-        self.ent_revive_y = ttk.Entry(f_rev_sub, width=6)
-        self.ent_revive_y.insert(0, str(self.config.get("revive_ratio_y", 0.58)))
-        self.ent_revive_y.pack(side="left", padx=2)
-        self.ent_revive_y.bind("<FocusOut>", lambda e: self.update_cfg())
-
-        ttk.Button(f_rev_sub, text="🧪 Thử Click Nút Hồi Sinh", command=self.btn_test_revive_click).pack(side="left", padx=10)
-
-        f_train_map = tk.Frame(tab_train)
-        f_train_map.pack(fill="x", pady=4)
-        tk.Label(f_train_map, text="Tên Map train:").pack(side="left")
-        self.cb_train_map = ttk.Combobox(f_train_map, values=["Đào Hoa Đảo", "Cổ Mộ Phái", "Tương Dương", "Biện Kinh", "Lâm An"], width=24)
-        self.cb_train_map.set(str(self.config.get("train_map_name", "")))
-        self.cb_train_map.pack(side="left", padx=5)
-        self.cb_train_map.bind("<<ComboboxSelected>>", lambda e: self.update_cfg())
-        self.cb_train_map.bind("<FocusOut>", lambda e: self.update_cfg())
-
-        f_train_xy = tk.Frame(tab_train)
-        f_train_xy.pack(fill="x", pady=4)
-        tk.Label(f_train_xy, text="Tọa độ X:").pack(side="left")
-        self.ent_train_x = ttk.Entry(f_train_xy, width=8)
-        self.ent_train_x.insert(0, str(self.config.get("train_x", "")))
-        self.ent_train_x.pack(side="left", padx=4)
-        self.ent_train_x.bind("<FocusOut>", lambda e: self.update_cfg())
-        tk.Label(f_train_xy, text="Tọa độ Y:").pack(side="left", padx=(10, 0))
-        self.ent_train_y = ttk.Entry(f_train_xy, width=8)
-        self.ent_train_y.insert(0, str(self.config.get("train_y", "")))
-        self.ent_train_y.pack(side="left", padx=4)
-        self.ent_train_y.bind("<FocusOut>", lambda e: self.update_cfg())
-
-        ttk.Button(f_train_xy, text="🎯 Lấy Vị Trí Hiện Tại", command=self.btn_capture_train_spot).pack(side="left", padx=10)
-
-        f_train_method = tk.Frame(tab_train)
-        f_train_method.pack(fill="x", pady=6)
-        tk.Label(f_train_method, text="Cách di chuyển:").pack(side="left")
-        self.var_train_return_method = tk.StringVar(value=str(self.config.get("train_return_method", "map") or "map"))
-        ttk.Radiobutton(f_train_method, text="Mở bản đồ (M) -> nhập tọa độ -> Đi", variable=self.var_train_return_method, value="map", command=self.update_cfg).pack(side="left", padx=6)
-        ttk.Radiobutton(f_train_method, text="Thần Hành Phù / Truyền Tống Phù", variable=self.var_train_return_method, value="teleport", command=self.update_cfg).pack(side="left", padx=6)
-
-        f_teleport = tk.Frame(tab_train)
-        f_teleport.pack(fill="x", pady=4)
-        tk.Label(f_teleport, text="Phím truyền tống:").pack(side="left")
-        self.ent_teleport_key = ttk.Entry(f_teleport, width=6)
-        self.ent_teleport_key.insert(0, str(self.config.get("teleport_key", "")))
-        self.ent_teleport_key.pack(side="left", padx=4)
-        self.ent_teleport_key.bind("<FocusOut>", lambda e: self.update_cfg())
-        tk.Label(f_teleport, text="(vd F5, 6, 7; chỉ dùng khi chọn cách truyền tống)", fg="#64748b").pack(side="left", padx=4)
-
-        # Nút điều khiển nhanh cho Bãi Train
-        f_train_actions = tk.Frame(tab_train)
-        f_train_actions.pack(fill="x", pady=6)
-        ttk.Button(f_train_actions, text="🏃 Chạy Về Bãi Train Ngay [F8]", command=self.trigger_return_train_now).pack(side="left", padx=2)
-        ttk.Button(f_train_actions, text="🧪 Thử Mở Map & Điền Tọa Độ", command=self.btn_test_map_destination).pack(side="left", padx=8)
-
-        f_map_ratio = tk.LabelFrame(tab_train, text=" Tọa độ nút bản đồ theo tỷ lệ màn hình (tùy chỉnh click ô X, ô Y, nút Đi) ", font=("Segoe UI", 9, "bold"), padx=8, pady=6)
-        f_map_ratio.pack(fill="x", pady=6)
-
-        f_mr1 = tk.Frame(f_map_ratio)
-        f_mr1.pack(fill="x", pady=2)
-        tk.Label(f_mr1, text="Ô nhập X (X/Y):").pack(side="left")
-        self.ent_map_input_x = ttk.Entry(f_mr1, width=6)
-        self.ent_map_input_x.insert(0, str(self.config.get("map_input_ratio_x", 0.48)))
-        self.ent_map_input_x.pack(side="left", padx=3)
-        self.ent_map_input_x.bind("<FocusOut>", lambda e: self.update_cfg())
-        self.ent_map_input_y = ttk.Entry(f_mr1, width=6)
-        self.ent_map_input_y.insert(0, str(self.config.get("map_input_ratio_y", 0.78)))
-        self.ent_map_input_y.pack(side="left", padx=3)
-        self.ent_map_input_y.bind("<FocusOut>", lambda e: self.update_cfg())
-
-        tk.Label(f_mr1, text="Ô nhập Y (X/Y):").pack(side="left", padx=(10, 0))
-        self.ent_map_input_y_x = ttk.Entry(f_mr1, width=6)
-        self.ent_map_input_y_x.insert(0, str(self.config.get("map_input_y_ratio_x", 0.54)))
-        self.ent_map_input_y_x.pack(side="left", padx=3)
-        self.ent_map_input_y_x.bind("<FocusOut>", lambda e: self.update_cfg())
-        self.ent_map_input_y_y = ttk.Entry(f_mr1, width=6)
-        self.ent_map_input_y_y.insert(0, str(self.config.get("map_input_y_ratio_y", 0.78)))
-        self.ent_map_input_y_y.pack(side="left", padx=3)
-        self.ent_map_input_y_y.bind("<FocusOut>", lambda e: self.update_cfg())
-
-        tk.Label(f_mr1, text="Nút Đi (X/Y):").pack(side="left", padx=(10, 0))
-        self.ent_map_go_x = ttk.Entry(f_mr1, width=6)
-        self.ent_map_go_x.insert(0, str(self.config.get("map_go_ratio_x", 0.62)))
-        self.ent_map_go_x.pack(side="left", padx=3)
-        self.ent_map_go_x.bind("<FocusOut>", lambda e: self.update_cfg())
-        self.ent_map_go_y = ttk.Entry(f_mr1, width=6)
-        self.ent_map_go_y.insert(0, str(self.config.get("map_go_ratio_y", 0.78)))
-        self.ent_map_go_y.pack(side="left", padx=3)
-        self.ent_map_go_y.bind("<FocusOut>", lambda e: self.update_cfg())
-
-        tk.Label(tab_train, text="Lưu ý: Khi ở chế độ Train Bãi, auto tự động khóa click nhiệm vụ để không bị kéo đi làm quest.", fg="#64748b", wraplength=640, justify="left").pack(anchor="w", pady=2)
-
-        # ==================== TAB TỌA ĐỘ ====================
-        tk.Label(tab_coords, text="Tọa độ giao diện VLCM chuẩn (Tự tính toán co giãn theo kích thước game):", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=3)
-
-        f_qpos = tk.Frame(tab_coords)
-        f_qpos.pack(fill="x", pady=4)
-        tk.Label(f_qpos, text="Dòng Nhiệm Vụ - Cách mép phải:").pack(side="left")
-        self.ent_q_right = ttk.Entry(f_qpos, width=6)
-        self.ent_q_right.insert(0, str(self.config["quest_offset_right"]))
-        self.ent_q_right.pack(side="left", padx=4)
-        tk.Label(f_qpos, text="px | Từ trên xuống:").pack(side="left")
-        self.ent_q_top = ttk.Entry(f_qpos, width=6)
-        self.ent_q_top.insert(0, str(self.config["quest_offset_top"]))
-        self.ent_q_top.pack(side="left", padx=4)
-        tk.Label(f_qpos, text="px").pack(side="left")
-
-        f_npcpos = tk.Frame(tab_coords)
-        f_npcpos.pack(fill="x", pady=4)
-        tk.Label(f_npcpos, text="Thoại NPC - Tỷ lệ chiều dọc màn hình:").pack(side="left")
-        self.scale_npc = ttk.Scale(f_npcpos, from_=0.5, to=0.85, value=self.config["npc_ratio_y"], command=self.on_scale_npc)
-        self.scale_npc.pack(side="left", fill="x", expand=True, padx=5)
-        self.lbl_npc_pct = tk.Label(f_npcpos, text=f"{int(self.config['npc_ratio_y']*100)}%", width=5)
-        self.lbl_npc_pct.pack(side="right")
-
-        ttk.Button(tab_coords, text="💾 Lưu Thiết Lập Tọa Độ", command=self.save_coords_settings).pack(anchor="w", pady=8)
-
-        # ==================== TAB NHẬT KÝ ====================
-        self.txt_log = scrolledtext.ScrolledText(tab_log, height=12, font=("Consolas", 8), bg="#0f172a", fg="#f8fafc")
-        self.txt_log.pack(fill="both", expand=True)
-
-        # Nút Điều khiển chính
-        btn_box = tk.Frame(self.root, pady=8, padx=10)
-        btn_box.pack(fill="x")
-
+        run_card = card(left, "2. Chạy auto")
         self.btn_toggle = tk.Button(
-            btn_box,
-            text="▶ BẮT ĐẦU AUTO NGẦM [F9]",
-            font=("Segoe UI", 11, "bold"),
+            run_card,
+            text="▶ BẮT ĐẦU [F9]",
+            font=("Segoe UI", 12, "bold"),
             bg="#16a34a",
             fg="white",
             activebackground="#15803d",
             height=2,
-            command=self.toggle_auto
+            command=self.toggle_auto,
         )
-        self.btn_toggle.pack(fill="x")
+        self.btn_toggle.pack(fill="x", pady=(2, 6))
+        ttk.Button(run_card, text="Về bãi train ngay [F8]", command=self.trigger_return_train_now).pack(fill="x", pady=2)
+        ttk.Button(run_card, text="Chụp ảnh cửa sổ game", command=self.btn_capture_test).pack(fill="x", pady=2)
+        ttk.Button(run_card, text="Nhận diện skill đang có", command=self.btn_auto_detect_skills).pack(fill="x", pady=2)
+        hint(run_card, "Luồng dùng nhanh: chọn cửa sổ game → kiểm tra tab Chiến đấu/Bãi train → bấm Bắt đầu.", wrap=260)
+
+        help_card = card(left, "Phím tắt")
+        ttk.Label(help_card, text="F9  Bắt đầu\nF10  Dừng\nF8  Về bãi train ngay", justify="left").pack(anchor="w")
+
+        # Khu vực cài đặt bên phải, chia theo việc người dùng cần làm.
+        notebook = ttk.Notebook(main)
+        notebook.pack(side="left", fill="both", expand=True)
+
+        tab_combat = ttk.Frame(notebook, padding=12)
+        tab_train = ttk.Frame(notebook, padding=12)
+        tab_quest = ttk.Frame(notebook, padding=12)
+        tab_advanced = ttk.Frame(notebook, padding=12)
+        tab_log = ttk.Frame(notebook, padding=12)
+
+        notebook.add(tab_combat, text="Chiến đấu")
+        notebook.add(tab_train, text="Bãi train")
+        notebook.add(tab_quest, text="Nhiệm vụ")
+        notebook.add(tab_advanced, text="Nâng cao")
+        notebook.add(tab_log, text="Nhật ký")
+
+        # ==================== CHIẾN ĐẤU ====================
+        sect_card = card(tab_combat, "Môn phái")
+        sect_row = ttk.Frame(sect_card)
+        sect_row.pack(fill="x")
+        ttk.Label(sect_row, text="Môn phái:").pack(side="left")
+        self.cb_sects = ttk.Combobox(sect_row, values=list(self.sects_data.keys()), state="readonly", width=24)
+        self.cb_sects.set(self.config.get("selected_sect", "Bạch Đà Sơn"))
+        self.cb_sects.pack(side="left", padx=8)
+        self.cb_sects.bind("<<ComboboxSelected>>", self.on_sect_changed)
+        self.lbl_sect_desc = ttk.Label(sect_card, text="", foreground="#0284c7", wraplength=640, justify="left")
+        self.lbl_sect_desc.pack(fill="x", pady=(6, 0))
+
+        self.skill_box = ttk.LabelFrame(tab_combat, text=" Skill dùng để combo ")
+        self.skill_box.pack(fill="x", pady=(0, 10))
+        self.skill_vars = {}
+        self.skill_delay_entries = {}
+        self.skill_frames = []
+        self.rebuild_skill_list(self.skill_box)
+
+        combat_card = card(tab_combat, "Đánh quái và nhặt đồ")
+        self.var_auto_attack = tk.BooleanVar(value=self.config["auto_attack"])
+        self.var_pickup = tk.BooleanVar(value=self.config["auto_pickup"])
+        self.var_hp = tk.BooleanVar(value=self.config["auto_hp"])
+        self.var_mp = tk.BooleanVar(value=self.config["auto_mp"])
+        ttk.Checkbutton(combat_card, text="Tự đánh quái (phím Z)", variable=self.var_auto_attack, command=self.update_cfg).grid(row=0, column=0, sticky="w", padx=(0, 18), pady=2)
+        ttk.Checkbutton(combat_card, text="Tự nhặt đồ (Space)", variable=self.var_pickup, command=self.update_cfg).grid(row=0, column=1, sticky="w", pady=2)
+        ttk.Checkbutton(combat_card, text="Bơm máu", variable=self.var_hp, command=self.update_cfg).grid(row=1, column=0, sticky="w", padx=(0, 18), pady=2)
+        ttk.Checkbutton(combat_card, text="Bơm mana", variable=self.var_mp, command=self.update_cfg).grid(row=1, column=1, sticky="w", pady=2)
+
+        potion_row = ttk.Frame(combat_card)
+        potion_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        ttk.Label(potion_row, text="Phím máu:").pack(side="left")
+        self.ent_hp_key = ttk.Entry(potion_row, width=6)
+        self.ent_hp_key.insert(0, str(self.config.get("hp_key", "")))
+        self.ent_hp_key.pack(side="left", padx=4)
+        self.ent_hp_key.bind("<FocusOut>", lambda e: self.update_cfg())
+        ttk.Label(potion_row, text="Phím mana:").pack(side="left", padx=(12, 0))
+        self.ent_mp_key = ttk.Entry(potion_row, width=6)
+        self.ent_mp_key.insert(0, str(self.config.get("mp_key", "")))
+        self.ent_mp_key.pack(side="left", padx=4)
+        self.ent_mp_key.bind("<FocusOut>", lambda e: self.update_cfg())
+        ttk.Label(potion_row, text="Chu kỳ (giây):").pack(side="left", padx=(12, 0))
+        self.ent_potion_delay = ttk.Entry(potion_row, width=6)
+        self.ent_potion_delay.insert(0, str(self.config.get("potion_delay", 3.0)))
+        self.ent_potion_delay.pack(side="left", padx=4)
+        self.ent_potion_delay.bind("<FocusOut>", lambda e: self.update_cfg())
+        hint(combat_card, "Để trống phím máu/mana nếu chưa muốn bơm thuốc. Auto không tự đoán phím vì 1-5 đang là phím skill.")
+
+        # ==================== BÃI TRAIN ====================
+        train_card = card(tab_train, "Tự quay lại bãi train")
+        self.var_auto_return_train = tk.BooleanVar(value=bool(self.config.get("auto_return_train", True)))
+        self.var_run_train_on_start = tk.BooleanVar(value=bool(self.config.get("run_train_on_start", False)))
+        self.var_auto_revive = tk.BooleanVar(value=bool(self.config.get("auto_revive", True)))
+        ttk.Checkbutton(train_card, text="Khi chết và về thành, tự quay lại bãi train", variable=self.var_auto_return_train, command=self.update_cfg).pack(anchor="w", pady=2)
+        ttk.Checkbutton(train_card, text="Bấm Bắt đầu [F9] là chạy về bãi train luôn", variable=self.var_run_train_on_start, command=self.update_cfg).pack(anchor="w", pady=2)
+        ttk.Checkbutton(train_card, text="Tự bấm hồi sinh khi chết", variable=self.var_auto_revive, command=self.update_cfg).pack(anchor="w", pady=2)
+
+        spot_card = card(tab_train, "Vị trí bãi train")
+        ttk.Label(spot_card, text="Tên map:").pack(anchor="w")
+        self.cb_train_map = ttk.Combobox(spot_card, values=["Chiến Trường", "Đào Hoa Đảo", "Cổ Mộ", "Cổ Mộ Phái", "Tương Dương", "Biện Kinh", "Lâm An", "Thục Cương Sơn", "Vô Lượng Sơn", "Chung Nam Sơn"])
+        self.cb_train_map.set(str(self.config.get("train_map_name", "")))
+        self.cb_train_map.pack(fill="x", pady=(4, 8))
+        self.cb_train_map.bind("<<ComboboxSelected>>", lambda e: self.update_cfg())
+        self.cb_train_map.bind("<FocusOut>", lambda e: self.update_cfg())
+
+        xy_row = ttk.Frame(spot_card)
+        xy_row.pack(fill="x")
+        ttk.Label(xy_row, text="Tọa độ X:").pack(side="left")
+        self.ent_train_x = ttk.Entry(xy_row, width=10)
+        self.ent_train_x.insert(0, str(self.config.get("train_x", "")))
+        self.ent_train_x.pack(side="left", padx=4)
+        self.ent_train_x.bind("<FocusOut>", lambda e: self.update_cfg())
+        ttk.Label(xy_row, text="Tọa độ Y:").pack(side="left", padx=(12, 0))
+        self.ent_train_y = ttk.Entry(xy_row, width=10)
+        self.ent_train_y.insert(0, str(self.config.get("train_y", "")))
+        self.ent_train_y.pack(side="left", padx=4)
+        self.ent_train_y.bind("<FocusOut>", lambda e: self.update_cfg())
+        ttk.Button(xy_row, text="Lấy vị trí hiện tại", command=self.btn_capture_train_spot).pack(side="left", padx=(12, 0))
+        hint(spot_card, "Đứng đúng bãi train rồi bấm Lấy vị trí hiện tại. Auto đọc tọa độ cyan trên mini-map bằng OpenCV, không cần cài Tesseract.")
+
+        travel_card = card(tab_train, "Cách quay lại")
+        self.var_train_return_method = tk.StringVar(value=str(self.config.get("train_return_method", "map") or "map"))
+        ttk.Radiobutton(travel_card, text="Mở bản đồ (M), nhập tọa độ rồi bấm Đi", variable=self.var_train_return_method, value="map", command=self.update_cfg).pack(anchor="w", pady=2)
+        ttk.Radiobutton(travel_card, text="Dùng Thần Hành Phù / Truyền Tống Phù", variable=self.var_train_return_method, value="teleport", command=self.update_cfg).pack(anchor="w", pady=2)
+        teleport_row = ttk.Frame(travel_card)
+        teleport_row.pack(fill="x", pady=(6, 0))
+        ttk.Label(teleport_row, text="Phím truyền tống:").pack(side="left")
+        self.ent_teleport_key = ttk.Entry(teleport_row, width=6)
+        self.ent_teleport_key.insert(0, str(self.config.get("teleport_key", "")))
+        self.ent_teleport_key.pack(side="left", padx=4)
+        self.ent_teleport_key.bind("<FocusOut>", lambda e: self.update_cfg())
+        ttk.Label(teleport_row, text="Chỉ cần khi chọn cách truyền tống.", foreground="#64748b").pack(side="left", padx=4)
+
+        action_row = ttk.Frame(tab_train)
+        action_row.pack(fill="x", pady=(2, 0))
+        ttk.Button(action_row, text="Chạy về bãi train ngay", command=self.trigger_return_train_now).pack(side="left")
+        ttk.Button(action_row, text="Thử mở bản đồ và điền tọa độ", command=self.btn_test_map_destination).pack(side="left", padx=8)
+        hint(tab_train, "Khi đang train bãi mà không bật nhiệm vụ ngày, auto không bấm dòng nhiệm vụ để tránh bị kéo đi làm quest.")
+
+        # ==================== NHIỆM VỤ ====================
+        quest_card = card(tab_quest, "Nhiệm vụ ngày")
+        self.var_daily = tk.BooleanVar(value=self.config["auto_daily"])
+        ttk.Checkbutton(quest_card, text="Tự chạy nhiệm vụ ngày theo vòng", variable=self.var_daily, command=self.update_cfg).pack(anchor="w", pady=2)
+        daily_row = ttk.Frame(quest_card)
+        daily_row.pack(fill="x", pady=(6, 0))
+        ttk.Label(daily_row, text="Dừng sau số vòng:").pack(side="left")
+        self.sp_max_daily = ttk.Spinbox(daily_row, from_=1, to=100, width=6, command=self.update_cfg)
+        self.sp_max_daily.set(self.config["max_daily"])
+        self.sp_max_daily.pack(side="left", padx=6)
+        ttk.Button(daily_row, text="Thử click dòng nhiệm vụ", command=self.btn_test_click_quest).pack(side="left", padx=10)
+        hint(quest_card, "Auto bấm dòng nhiệm vụ, chờ nhân vật di chuyển rồi bấm thoại NPC. Đếm vòng cần ảnh mẫu nút hoàn thành/trả nhiệm vụ trong thư mục templates.")
+
+        # ==================== NÂNG CAO ====================
+        hint(tab_advanced, "Chỉ chỉnh các tỷ lệ này khi auto bấm lệch vị trí. Bình thường cứ để mặc định.")
+        revive_card = card(tab_advanced, "Nút hồi sinh")
+        revive_row = ttk.Frame(revive_card)
+        revive_row.pack(fill="x")
+        ttk.Label(revive_row, text="Vị trí nút hồi sinh X / Y:").pack(side="left")
+        self.ent_revive_x = ttk.Entry(revive_row, width=7)
+        self.ent_revive_x.insert(0, str(self.config.get("revive_ratio_x", 0.46)))
+        self.ent_revive_x.pack(side="left", padx=4)
+        self.ent_revive_x.bind("<FocusOut>", lambda e: self.update_cfg())
+        self.ent_revive_y = ttk.Entry(revive_row, width=7)
+        self.ent_revive_y.insert(0, str(self.config.get("revive_ratio_y", 0.58)))
+        self.ent_revive_y.pack(side="left", padx=4)
+        self.ent_revive_y.bind("<FocusOut>", lambda e: self.update_cfg())
+        ttk.Button(revive_row, text="Thử click hồi sinh", command=self.btn_test_revive_click).pack(side="left", padx=8)
+
+        map_card = card(tab_advanced, "Nút trên bản đồ")
+        map_grid = ttk.Frame(map_card)
+        map_grid.pack(fill="x")
+        ttk.Label(map_grid, text="Ô nhập X:").grid(row=0, column=0, sticky="w", pady=3)
+        self.ent_map_input_x = ttk.Entry(map_grid, width=7)
+        self.ent_map_input_x.insert(0, str(self.config.get("map_input_ratio_x", 0.48)))
+        self.ent_map_input_x.grid(row=0, column=1, padx=4, pady=3)
+        self.ent_map_input_x.bind("<FocusOut>", lambda e: self.update_cfg())
+        self.ent_map_input_y = ttk.Entry(map_grid, width=7)
+        self.ent_map_input_y.insert(0, str(self.config.get("map_input_ratio_y", 0.78)))
+        self.ent_map_input_y.grid(row=0, column=2, padx=4, pady=3)
+        self.ent_map_input_y.bind("<FocusOut>", lambda e: self.update_cfg())
+        ttk.Label(map_grid, text="Ô nhập Y:").grid(row=1, column=0, sticky="w", pady=3)
+        self.ent_map_input_y_x = ttk.Entry(map_grid, width=7)
+        self.ent_map_input_y_x.insert(0, str(self.config.get("map_input_y_ratio_x", 0.54)))
+        self.ent_map_input_y_x.grid(row=1, column=1, padx=4, pady=3)
+        self.ent_map_input_y_x.bind("<FocusOut>", lambda e: self.update_cfg())
+        self.ent_map_input_y_y = ttk.Entry(map_grid, width=7)
+        self.ent_map_input_y_y.insert(0, str(self.config.get("map_input_y_ratio_y", 0.78)))
+        self.ent_map_input_y_y.grid(row=1, column=2, padx=4, pady=3)
+        self.ent_map_input_y_y.bind("<FocusOut>", lambda e: self.update_cfg())
+        ttk.Label(map_grid, text="Nút Đi:").grid(row=2, column=0, sticky="w", pady=3)
+        self.ent_map_go_x = ttk.Entry(map_grid, width=7)
+        self.ent_map_go_x.insert(0, str(self.config.get("map_go_ratio_x", 0.62)))
+        self.ent_map_go_x.grid(row=2, column=1, padx=4, pady=3)
+        self.ent_map_go_x.bind("<FocusOut>", lambda e: self.update_cfg())
+        self.ent_map_go_y = ttk.Entry(map_grid, width=7)
+        self.ent_map_go_y.insert(0, str(self.config.get("map_go_ratio_y", 0.78)))
+        self.ent_map_go_y.grid(row=2, column=2, padx=4, pady=3)
+        self.ent_map_go_y.bind("<FocusOut>", lambda e: self.update_cfg())
+
+        quest_pos_card = card(tab_advanced, "Dòng nhiệm vụ và thoại NPC")
+        q_row = ttk.Frame(quest_pos_card)
+        q_row.pack(fill="x", pady=2)
+        ttk.Label(q_row, text="Dòng nhiệm vụ cách mép phải:").pack(side="left")
+        self.ent_q_right = ttk.Entry(q_row, width=7)
+        self.ent_q_right.insert(0, str(self.config["quest_offset_right"]))
+        self.ent_q_right.pack(side="left", padx=4)
+        ttk.Label(q_row, text="px, từ trên xuống:").pack(side="left")
+        self.ent_q_top = ttk.Entry(q_row, width=7)
+        self.ent_q_top.insert(0, str(self.config["quest_offset_top"]))
+        self.ent_q_top.pack(side="left", padx=4)
+        ttk.Label(q_row, text="px").pack(side="left")
+        npc_row = ttk.Frame(quest_pos_card)
+        npc_row.pack(fill="x", pady=(8, 2))
+        ttk.Label(npc_row, text="Thoại NPC theo chiều dọc:").pack(side="left")
+        self.scale_npc = ttk.Scale(npc_row, from_=0.5, to=0.85, value=self.config["npc_ratio_y"], command=self.on_scale_npc)
+        self.scale_npc.pack(side="left", fill="x", expand=True, padx=6)
+        self.lbl_npc_pct = ttk.Label(npc_row, text=f"{int(self.config['npc_ratio_y']*100)}%", width=5)
+        self.lbl_npc_pct.pack(side="right")
+        ttk.Button(quest_pos_card, text="Lưu tọa độ nhiệm vụ", command=self.save_coords_settings).pack(anchor="w", pady=(8, 0))
+
+        # ==================== NHẬT KÝ ====================
+        self.txt_log = scrolledtext.ScrolledText(tab_log, height=24, font=("Consolas", 9), bg="#0f172a", fg="#f8fafc")
+        self.txt_log.pack(fill="both", expand=True)
 
         self.on_sect_changed(None)
-        self.log("Khởi động thành công Auto VLCM / Mộng Chí Tôn Pro Edition.")
+        self.log("Đã mở Auto VLCM. Chọn cửa sổ game ở cột bên trái rồi bấm Bắt đầu.")
 
     def rebuild_skill_list(self, parent):
         for f in self.skill_frames:
@@ -1179,24 +1153,26 @@ class ModernAutoVLCMGUI:
         selected_skills = self.config.get("selected_skills", ["1", "2", "3"])
         skill_delays = self.config.get("skill_delays", {})
 
-        for key, sk in skills.items():
-            f_row = tk.Frame(parent)
-            f_row.pack(fill="x", pady=2)
+        parent.columnconfigure(0, weight=1)
+        for row_idx, (key, sk) in enumerate(skills.items()):
+            f_row = ttk.Frame(parent)
+            f_row.grid(row=row_idx, column=0, sticky="ew", pady=3)
+            f_row.columnconfigure(0, weight=1)
             self.skill_frames.append(f_row)
 
             is_sel = key in selected_skills
             var = tk.BooleanVar(value=is_sel)
             self.skill_vars[key] = var
 
-            chk = ttk.Checkbutton(f_row, text=f"Phím [{key}]: {sk['name']} ({sk['type'].upper()})", variable=var, command=self.update_cfg)
-            chk.pack(side="left", padx=4)
-
-            tk.Label(f_row, text="Hồi chiêu (giây):", fg="#64748b").pack(side="left", padx=6)
-            ent_cd = ttk.Entry(f_row, width=5)
+            chk = ttk.Checkbutton(f_row, text=f"Phím {key}: {sk['name']} ({sk['type'].upper()})", variable=var, command=self.update_cfg)
+            chk.grid(row=0, column=0, sticky="w")
+            ttk.Label(f_row, text="Hồi chiêu:").grid(row=0, column=1, sticky="e", padx=(12, 4))
+            ent_cd = ttk.Entry(f_row, width=6)
             cd_val = skill_delays.get(key, sk.get("cooldown", 1.0))
             ent_cd.insert(0, str(cd_val))
-            ent_cd.pack(side="left")
+            ent_cd.grid(row=0, column=2, sticky="e")
             ent_cd.bind("<FocusOut>", lambda e: self.update_cfg())
+            ttk.Label(f_row, text="giây").grid(row=0, column=3, sticky="w", padx=(4, 0))
             self.skill_delay_entries[key] = ent_cd
 
     def on_sect_changed(self, event):
@@ -1209,15 +1185,8 @@ class ModernAutoVLCMGUI:
         if event is not None:
             self.config["selected_skills"] = sect_info.get("default_combo", ["1", "2", "3"])
 
-        # Cập nhật lại UI list skill
-        for widget in self.root.winfo_children():
-            # Tìm khung skill_box
-            if isinstance(widget, ttk.Notebook):
-                tab_skills = widget.winfo_children()[0]
-                for child in tab_skills.winfo_children():
-                    if isinstance(child, tk.LabelFrame) and "Danh Sách Kỹ Năng" in child.cget("text"):
-                        self.rebuild_skill_list(child)
-                        break
+        if hasattr(self, "skill_box"):
+            self.rebuild_skill_list(self.skill_box)
         self.save_config()
 
     def btn_auto_detect_skills(self):
