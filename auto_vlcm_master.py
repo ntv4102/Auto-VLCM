@@ -258,6 +258,10 @@ class AutoVLCMEngine:
         self.skill_cooldowns = {}
         self.daily_count = 0
         self.last_daily_count_time = 0.0
+        self.last_revive_time = 0.0
+        self.revive_debounce = 6.0
+        self.is_navigating_to_train = False
+        self.need_return_to_train = False
         self.load_templates()
 
     @classmethod
@@ -291,6 +295,47 @@ class AutoVLCMEngine:
                     return name, loc
         return None, None
 
+    def detect_death(self, screen, motion_idle_count=0):
+        """
+        Nhận diện nhân vật chết:
+        1. Ưu tiên mẫu nhận diện nếu có trong templates (chứa hoi_sinh, hoisinh, revive, chet).
+        2. Cách 2 (Không cần ảnh mẫu):
+           - Kiểm tra thanh HP góc trên bên trái: khi chết máu về 0 (ít hoặc không có pixel đỏ) và đứng yên (motion_idle_count >= 2).
+           - Tự động lấy tọa độ nút hồi sinh theo tỷ lệ cấu hình (mặc định 46% ngang, 58% dọc).
+        """
+        if screen is None:
+            return False, None, ""
+
+        # 1. Tìm theo template hình ảnh
+        for key in ("hoi_sinh", "hoisinh", "revive", "chet", "tu_vong"):
+            if key in self.templates:
+                loc = self.match_template(screen, self.templates[key])
+                if loc:
+                    return True, loc, f"ảnh mẫu '{key}'"
+            for name, tmpl in self.templates.items():
+                if key in name.lower():
+                    loc = self.match_template(screen, tmpl)
+                    if loc:
+                        return True, loc, f"ảnh mẫu '{name}'"
+
+        # 2. Cách 2: Tự động phát hiện theo thanh HP và trạng thái đứng yên
+        if self.cfg.get("auto_revive", True):
+            h, w = screen.shape[:2]
+            # Vùng thanh máu HP ở góc trên bên trái (sau avatar)
+            y1, y2 = max(0, int(h * 0.03)), min(h, int(h * 0.16))
+            x1, x2 = max(0, int(w * 0.02)), min(w, int(w * 0.22))
+            hp_roi = screen[y1:y2, x1:x2]
+            if hp_roi.size > 0:
+                # Pixel màu đỏ của thanh máu: Red > 130, Green < 85, Blue < 85
+                red_pixels = int(np.sum((hp_roi[:, :, 2] > 130) & (hp_roi[:, :, 0] < 85) & (hp_roi[:, :, 1] < 85)))
+                # Nếu thanh máu mất hẳn pixel đỏ và nhân vật không di chuyển
+                if red_pixels < 15 and motion_idle_count >= 2:
+                    rx = int(w * float(self.cfg.get("revive_ratio_x", 0.46) or 0.46))
+                    ry = int(h * float(self.cfg.get("revive_ratio_y", 0.58) or 0.58))
+                    return True, (rx, ry), f"thanh máu HP = 0 ({red_pixels} px đỏ)"
+
+        return False, None, ""
+
     def _sleep_interruptible(self, seconds):
         end_time = time.time() + max(0.0, float(seconds))
         while self.running and time.time() < end_time:
@@ -313,36 +358,62 @@ class AutoVLCMEngine:
         """Điền tọa độ bãi train vào bản đồ và bấm nút Đi/Truyền tống bằng PostMessage."""
         _, _, _, gw, gh = self.get_game_coords()
         screen = GameWindowCapture.capture_window(self.hwnd)
-        input_name, input_loc = self._find_template_location(screen, self.MAP_INPUT_TEMPLATE_KEYS)
-        if input_loc is None:
-            if not use_ratio_fallback:
-                self.log("[BAI TRAIN] Chua thay anh mau o nhap toa do ban do (map_input), bo qua buoc dien toa do.")
-                return False
-            input_loc = self._ratio_point(gw, gh, self.cfg.get("map_input_ratio_x", 0.50), self.cfg.get("map_input_ratio_y", 0.78))
-            input_name = "toa do cau hinh"
-        self.log(f"[BAI TRAIN] Click o tim toa do ban do ({input_name}) tai {input_loc}.")
-        GameWindowCapture.post_click(self.hwnd, input_loc[0], input_loc[1])
-        self._sleep_interruptible(0.4)
-        for _ in range(24):
-            GameWindowCapture.post_key_at(self.hwnd, win32con.VK_BACK, input_loc[0], input_loc[1])
-        destination = self._train_destination_text()
-        if not destination:
-            self.log("[BAI TRAIN] Chua co toa do/map bai train de dien vao ban do.")
-            return False
-        GameWindowCapture.post_text(self.hwnd, destination, input_loc[0], input_loc[1])
-        self._sleep_interruptible(0.4)
 
-        screen = GameWindowCapture.capture_window(self.hwnd)
-        go_name, go_loc = self._find_template_location(screen, self.MAP_GO_TEMPLATE_KEYS)
-        if go_loc is None:
-            if not use_ratio_fallback:
-                self.log("[BAI TRAIN] Chua thay anh mau nut Di/Truyen tong (map_go), bo qua buoc bam nut di.")
-                return False
-            go_loc = self._ratio_point(gw, gh, self.cfg.get("map_go_ratio_x", 0.62), self.cfg.get("map_go_ratio_y", 0.78))
-            go_name = "toa do cau hinh"
-        self.log(f"[BAI TRAIN] Bam nut Di/Truyen tong ({go_name}) tai {go_loc} cho dich: {destination}.")
+        train_x = str(self.cfg.get("train_x", "")).strip()
+        train_y = str(self.cfg.get("train_y", "")).strip()
+        train_map = str(self.cfg.get("train_map_name", "")).strip()
+
+        # Vị trí ô nhập X / ô tìm kiếm
+        input_x_loc = self._ratio_point(gw, gh, self.cfg.get("map_input_ratio_x", 0.48), self.cfg.get("map_input_ratio_y", 0.78))
+        # Vị trí ô nhập Y (chuẩn bản đồ 2 ô số)
+        input_y_loc = self._ratio_point(gw, gh, self.cfg.get("map_input_y_ratio_x", 0.54), self.cfg.get("map_input_y_ratio_y", 0.78))
+        # Vị trí nút Đi
+        go_loc = self._ratio_point(gw, gh, self.cfg.get("map_go_ratio_x", 0.62), self.cfg.get("map_go_ratio_y", 0.78))
+
+        _, tmpl_input = self._find_template_location(screen, self.MAP_INPUT_TEMPLATE_KEYS)
+        if tmpl_input:
+            input_x_loc = tmpl_input
+        _, tmpl_go = self._find_template_location(screen, self.MAP_GO_TEMPLATE_KEYS)
+        if tmpl_go:
+            go_loc = tmpl_go
+
+        if train_x and train_y:
+            # Điền ô X
+            self.log(f"[BAI TRAIN] Click ô nhập X tại {input_x_loc}, điền '{train_x}'...")
+            GameWindowCapture.post_click(self.hwnd, input_x_loc[0], input_x_loc[1])
+            self._sleep_interruptible(0.3)
+            for _ in range(12):
+                GameWindowCapture.post_key_at(self.hwnd, win32con.VK_BACK, input_x_loc[0], input_x_loc[1])
+            GameWindowCapture.post_text(self.hwnd, train_x, input_x_loc[0], input_x_loc[1])
+            self._sleep_interruptible(0.3)
+
+            # Điền ô Y
+            self.log(f"[BAI TRAIN] Click ô nhập Y tại {input_y_loc}, điền '{train_y}'...")
+            GameWindowCapture.post_click(self.hwnd, input_y_loc[0], input_y_loc[1])
+            self._sleep_interruptible(0.3)
+            for _ in range(12):
+                GameWindowCapture.post_key_at(self.hwnd, win32con.VK_BACK, input_y_loc[0], input_y_loc[1])
+            GameWindowCapture.post_text(self.hwnd, train_y, input_y_loc[0], input_y_loc[1])
+            self._sleep_interruptible(0.3)
+        elif train_map or train_x:
+            dest = train_map or train_x
+            self.log(f"[BAI TRAIN] Click ô tìm kiếm tại {input_x_loc}, điền '{dest}'...")
+            GameWindowCapture.post_click(self.hwnd, input_x_loc[0], input_x_loc[1])
+            self._sleep_interruptible(0.3)
+            for _ in range(20):
+                GameWindowCapture.post_key_at(self.hwnd, win32con.VK_BACK, input_x_loc[0], input_x_loc[1])
+            GameWindowCapture.post_text(self.hwnd, dest, input_x_loc[0], input_x_loc[1])
+            self._sleep_interruptible(0.3)
+        else:
+            self.log("[BAI TRAIN] Chưa cấu hình Tọa độ X/Y hoặc Tên Map để điền vào bản đồ.")
+            return False
+
+        # Click nút Đi / Truyền
+        self.log(f"[BAI TRAIN] Click nút Đi/Truyền tống tại {go_loc}...")
         GameWindowCapture.post_click(self.hwnd, go_loc[0], go_loc[1])
-        self._sleep_interruptible(1.0)
+        self._sleep_interruptible(0.3)
+        GameWindowCapture.post_key(self.hwnd, win32con.VK_RETURN)
+        self._sleep_interruptible(0.8)
         return True
 
     def _wait_until_arrived_at_train(self):
@@ -354,7 +425,7 @@ class AutoVLCMEngine:
         last_screen = None
         idle_count = 0
         motion_seen = False
-        self.log(f"[BAI TRAIN] Dang cho nhan vat di chuyen toi bai train (toi da {int(timeout)} giay)...")
+        self.log(f"[BAI TRAIN] Đang chờ nhân vật di chuyển tới bãi train (tối đa {int(timeout)}s)...")
         while self.running and time.time() - start < timeout:
             screen = GameWindowCapture.capture_window(self.hwnd)
             elapsed = time.time() - start
@@ -365,73 +436,68 @@ class AutoVLCMEngine:
                     idle_count = 0
                 elif elapsed >= min_wait:
                     idle_count += 1
-                    # Chi coi la da toi khi da thay nhan vat di chuyen roi dung lai.
-                    # Neu chua tung thay chuyen dong, dung yen co the la dang ket
-                    # trong thanh (vd buoc mo ban do that bai) chu khong phai da toi bai.
+                    # Chỉ coi là đã tới khi đã thấy nhân vật di chuyển rồi dừng lại.
+                    # Đứng yên mà chưa từng thấy chuyển động có thể là đang kẹt trong thành.
                     if idle_count >= 5 and motion_seen:
-                        self.log("[BAI TRAIN] Motion Detection cho thay nhan vat da dung lai, coi nhu da toi bai train.")
+                        self.log("[BAI TRAIN] Motion Detection: Nhân vật đã dừng di chuyển, coi như đã tới bãi train.")
                         return True
             last_screen = screen
             self._sleep_interruptible(0.6)
         if self.running:
-            self.log("[BAI TRAIN] Het thoi gian cho di chuyen; tiep tuc vong lap binh thuong de tranh ket auto.")
+            self.log("[BAI TRAIN] Hết thời gian chờ di chuyển; tiếp tục vòng lặp tự đánh.")
         return False
 
     def _return_to_train_spot(self):
         """Sau khi hồi sinh về thành: mở bản đồ/truyền tống, quay lại bãi train rồi bật lại đánh quái."""
         if not self.cfg.get("auto_return_train"):
             return False
-        method = str(self.cfg.get("train_return_method", "map") or "map").strip().lower()
-        destination = self._train_destination_text()
-        teleport_vk = self.vk_from_key_name(self.cfg.get("teleport_key"))
-        if method != "teleport" and not destination:
-            self.log("[BAI TRAIN] Tu quay lai dang bat nhung chua co Ten Map/Toa do X/Y bai train, khong the quay lai.")
+
+        self.is_navigating_to_train = True
+        try:
+            method = str(self.cfg.get("train_return_method", "map") or "map").strip().lower()
+            train_x = str(self.cfg.get("train_x", "")).strip()
+            train_y = str(self.cfg.get("train_y", "")).strip()
+            train_map = str(self.cfg.get("train_map_name", "")).strip()
+            teleport_vk = self.vk_from_key_name(self.cfg.get("teleport_key"))
+
+            if method != "teleport" and not (train_x or train_map):
+                self.log("[BAI TRAIN] Tự quay lại đang bật nhưng chưa có Tọa độ X/Y hoặc Tên Map.")
+                return False
+
+            wait_after_revive = float(self.cfg.get("train_return_wait_after_revive", 3.0) or 3.0)
+            self.log(f"[BAI TRAIN] Đã về thành, chờ {wait_after_revive:.1f}s để game load giao diện (TẠM KHÓA tự đánh Z)...")
+            self._sleep_interruptible(wait_after_revive)
+            if not self.running:
+                return False
+
+            if method == "teleport" and teleport_vk:
+                self.log(f"[BAI TRAIN] Gửi phím truyền tống '{self.cfg.get('teleport_key')}' để bay về map train...")
+                GameWindowCapture.post_key(self.hwnd, teleport_vk)
+                self._sleep_interruptible(1.2)
+                submitted = self._submit_map_destination(use_ratio_fallback=False)
+            else:
+                self.log("[BAI TRAIN] Mở bản đồ bằng phím M...")
+                GameWindowCapture.post_key(self.hwnd, ord('M'))
+                self._sleep_interruptible(1.2)
+                submitted = self._submit_map_destination(use_ratio_fallback=True)
+
+            if not submitted:
+                self.log("[BAI TRAIN] Không gửi được đích đến trên bản đồ; dừng quay lại để tránh bấm nhầm trong thành.")
+                return False
+
+            # Đóng bản đồ
+            GameWindowCapture.post_key(self.hwnd, win32con.VK_ESCAPE)
+            self._sleep_interruptible(0.5)
+
+            # Chờ nhân vật chạy đến nơi
+            arrived = self._wait_until_arrived_at_train()
+            if arrived and self.running:
+                self.log("[BAI TRAIN] Đã tới bãi train! Bật lại tự đánh (phím Z) và tiếp tục combo skill.")
+                GameWindowCapture.post_key(self.hwnd, ord('Z'))
+                return True
             return False
-        if method == "teleport" and not teleport_vk and not destination:
-            self.log("[BAI TRAIN] Cach truyen tong chua co phim truyen tong va chua co toa do/map, khong the quay lai.")
-            return False
-
-        wait_after_revive = float(self.cfg.get("train_return_wait_after_revive", 2.5) or 2.5)
-        self.log(f"[BAI TRAIN] Da hoi sinh, cho {wait_after_revive:.1f} giay de game tai giao dien thanh...")
-        self._sleep_interruptible(wait_after_revive)
-        if not self.running:
-            return False
-
-        screen = GameWindowCapture.capture_window(self.hwnd)
-        city_name, city_loc = self._find_template_location(screen, self.CITY_TEMPLATE_KEYS)
-        if city_loc:
-            self.log(f"[BAI TRAIN] Da xac nhan ve thanh bang anh mau '{city_name}' tai {city_loc}.")
-        elif self._has_template_key(self.CITY_TEMPLATE_KEYS):
-            self.log("[BAI TRAIN] Chua thay anh mau thanh chinh; van tiep tuc quay lai vi vua bam hoi sinh.")
-        else:
-            self.log("[BAI TRAIN] Kich hoat quay lai ngay sau hoi sinh (chua co anh mau thanh de kiem tra them).")
-
-        submitted = True
-        if method == "teleport" and teleport_vk:
-            self.log(f"[BAI TRAIN] Gui phim truyen tong '{self.cfg.get('teleport_key')}' de bay ve map train...")
-            GameWindowCapture.post_key(self.hwnd, teleport_vk)
-            self._sleep_interruptible(1.2)
-            submitted = self._submit_map_destination(use_ratio_fallback=False)
-        else:
-            if method == "teleport":
-                self.log("[BAI TRAIN] Chua gan phim truyen tong hop le, chuyen sang cach mo ban do (phim M).")
-            self.log("[BAI TRAIN] Mo ban do bang phim M...")
-            GameWindowCapture.post_key(self.hwnd, ord('M'))
-            self._sleep_interruptible(1.2)
-            submitted = self._submit_map_destination(use_ratio_fallback=True)
-
-        if not submitted:
-            self.log("[BAI TRAIN] Khong gui duoc dich den tren ban do; dung quay lai de tranh bam nham trong thanh.")
-            return False
-
-        GameWindowCapture.post_key(self.hwnd, win32con.VK_ESCAPE)
-        self._sleep_interruptible(0.5)
-        arrived = self._wait_until_arrived_at_train()
-        if arrived and self.running:
-            self.log("[BAI TRAIN] Da quay lai bai train, bat lai tu danh bang phim Z va tiep tuc combo skill.")
-            GameWindowCapture.post_key(self.hwnd, ord('Z'))
-            return True
-        return False
+        finally:
+            self.is_navigating_to_train = False
 
     def load_templates(self):
         """Tải các template nhận diện nếu có trong templates/"""
@@ -496,9 +562,11 @@ class AutoVLCMEngine:
         npc_x = w // 2
         npc_y = int(h * npc_ratio_y)
 
-        # 3. Nút Hồi sinh tại chỗ / về thành khi chết (Tâm màn hình)
-        revive_x = w // 2
-        revive_y = int(h * 0.58)
+        # 3. Nút Hồi sinh tại chỗ / về thành khi chết (Cách 2: Tọa độ theo tỷ lệ)
+        revive_ratio_x = float(self.cfg.get("revive_ratio_x", 0.46) or 0.46)
+        revive_ratio_y = float(self.cfg.get("revive_ratio_y", 0.58) or 0.58)
+        revive_x = int(w * revive_ratio_x)
+        revive_y = int(h * revive_ratio_y)
 
         return (quest_x, quest_y), (npc_x, npc_y), (revive_x, revive_y), w, h
 
@@ -535,25 +603,24 @@ class AutoVLCMEngine:
         self.running = True
         self.log(">>> AUTO BẮT ĐẦU CHẠY NGẦM (Chuột của bạn hoàn toàn tự do) <<<")
 
-        # Canh bao cac tinh nang bat tren giao dien nhung chua co du lieu de chay that,
-        # de nguoi dung khong tuong la chung dang hoat dong.
+        # Canh bao cac tinh nang bat tren giao dien nhung chua co du lieu de chay that
         if (self.cfg.get("auto_hp") and not self.cfg.get("hp_key")) or (self.cfg.get("auto_mp") and not self.cfg.get("mp_key")):
-            self.log("[CANH BAO] Bom mau/mana dang bat nhung chua gan phim (o 'Phim mau/Phim mana' tren giao dien), nen se khong bom.")
+            self.log("[CANH BAO] Bơm máu/mana đang bật nhưng chưa gán phím, sẽ không bơm.")
         if self.cfg.get("auto_daily"):
             if self.has_completion_template():
-                self.log(f"[NHIEM VU NGAY] Dem vong da san sang: tu dung khi du {self.cfg.get('max_daily', 20)} vong.")
+                self.log(f"[NHIEM VU NGAY] Đếm vòng đã sẵn sàng: tự dừng khi đủ {self.cfg.get('max_daily', 20)} vòng.")
             else:
-                self.log("[CANH BAO] Dem vong nhiem vu ngay chua hoat dong: can anh mau nut hoan thanh/tra nhiem vu (vd templates/npc_hoanthanh.png) de dem dung vong.")
+                self.log("[CANH BAO] Đếm vòng nhiệm vụ ngày: cần ảnh mẫu nút hoàn thành để đếm đúng.")
+
         if self.cfg.get("auto_return_train"):
-            if "hoi_sinh" not in self.templates:
-                self.log("[CANH BAO] Tu quay lai bai train can templates/hoi_sinh.png de kich hoat sau khi chet; repo hien chua co anh mau nay.")
+            dest_text = self._train_destination_text()
             method = str(self.cfg.get("train_return_method", "map") or "map").strip().lower()
-            if method == "teleport" and not self.vk_from_key_name(self.cfg.get("teleport_key")):
-                self.log("[CANH BAO] Cach truyen tong chua co phim hop le; khi hoi sinh se thu cach mo ban do M neu da co toa do/map.")
-            if not self._train_destination_text():
-                self.log("[CANH BAO] Tu quay lai bai train dang bat nhung chua co Ten Map/Toa do X/Y; hay vao tab Bai Train de thiet lap.")
-            else:
-                self.log(f"[BAI TRAIN] Tu quay lai sau hoi sinh: dich {self._train_destination_text()}, cach {method}.")
+            self.log(f"[BAI TRAIN] Tự quay lại bãi train đang BẬT: Đích '{dest_text}', cách '{method}'.")
+            if "hoi_sinh" not in self.templates and self.cfg.get("auto_revive", True):
+                self.log("[BAI TRAIN] Đang dùng CÁCH 2: Tự động hồi sinh theo tọa độ & thanh máu HP (không cần ảnh mẫu).")
+            if self.cfg.get("run_train_on_start"):
+                self.log("[BAI TRAIN] Tùy chọn 'Tự chạy về bãi train khi bắt đầu' đang bật -> Kích hoạt ngay!")
+                self.need_return_to_train = True
 
         last_quest_click = 0
         last_potion_time = 0
@@ -573,30 +640,45 @@ class AutoVLCMEngine:
                 # 1. Chụp màn hình ngầm để kiểm tra trạng thái
                 screen = GameWindowCapture.capture_window(self.hwnd)
 
-                # 2. Xử lý nhận diện hình ảnh (Nếu có template)
+                # 2. Kiểm tra nhân vật chết & Xử lý Hồi Sinh (Ưu tiên ảnh mẫu hoặc CÁCH 2: Tọa độ)
+                is_dead, dead_loc, dead_reason = self.detect_death(screen, motion_idle_count)
+                if is_dead and (now - self.last_revive_time >= self.revive_debounce):
+                    self.last_revive_time = now
+                    self.log(f"[HỒI SINH] Phát hiện nhân vật chết ({dead_reason})! Click nút hồi sinh tại {dead_loc}")
+                    GameWindowCapture.post_click(self.hwnd, dead_loc[0], dead_loc[1])
+                    motion_idle_count = 0
+                    last_screen = None
+                    if self.cfg.get("auto_return_train", True):
+                        self.log("[BAI TRAIN] Đã bấm hồi sinh, kích hoạt quy trình quay lại bãi train...")
+                        returned = self._return_to_train_spot()
+                        last_quest_click = time.time()
+                        last_combat_key_time = time.time()
+                        if not returned and self.running:
+                            self.log("[BAI TRAIN] Quay lại bãi train thất bại, tự dừng auto để tránh bấm nhầm trong thành. Kiểm tra ảnh mẫu/tỷ lệ click bản đồ rồi bấm F9 lại.")
+                            self.running = False
+                    else:
+                        time.sleep(1.0)
+                    continue
+
+                # Kích hoạt chạy về bãi train nếu có cờ yêu cầu (ví dụ bấm F8 hoặc bắt đầu ở thành)
+                if self.need_return_to_train:
+                    self.need_return_to_train = False
+                    returned = self._return_to_train_spot()
+                    last_quest_click = time.time()
+                    last_combat_key_time = time.time()
+                    if not returned and self.running:
+                        self.log("[BAI TRAIN] Quay lại bãi train thất bại, tự dừng auto để tránh bấm nhầm trong thành. Kiểm tra ảnh mẫu/tỷ lệ click bản đồ rồi bấm F9 lại.")
+                        self.running = False
+                    continue
+
+                # Nếu đang trong quá trình quay lại bãi train, tạm hoãn vòng lặp đánh quái
+                if self.is_navigating_to_train:
+                    time.sleep(0.5)
+                    continue
+
+                # 3. Xử lý nhận diện hình ảnh NPC (Nhiệm vụ ngày)
                 clicked_by_template = False
                 if screen is not None and self.templates:
-                    # Kiểm tra nút hồi sinh
-                    if "hoi_sinh" in self.templates:
-                        loc = self.match_template(screen, self.templates["hoi_sinh"])
-                        if loc:
-                            self.log(f"[HỒI SINH] Phát hiện nhân vật chết! Click nút hồi sinh tại {loc}")
-                            GameWindowCapture.post_click(self.hwnd, loc[0], loc[1])
-                            if self.cfg.get("auto_return_train"):
-                                returned = self._return_to_train_spot()
-                                last_quest_click = time.time()
-                                last_screen = None
-                                motion_idle_count = 0
-                                if not returned and self.running:
-                                    # Quay lai that bai: dung auto thay vi tiep tuc
-                                    # click dong nhiem vu / danh quai trong thanh.
-                                    self.log("[BAI TRAIN] Quay lai bai train that bai, tu dung auto de tranh bam nham trong thanh. Kiem tra anh mau ban do/ty le click roi bam F9 lai.")
-                                    self.running = False
-                            else:
-                                time.sleep(1.0)
-                            continue
-
-                    # Kiểm tra nút đối thoại NPC (Nhận, Trả, Hoàn thành, Đồng ý)
                     for name, tmpl in self.templates.items():
                         if self.is_npc_template(name):
                             loc = self.match_template(screen, tmpl)
@@ -606,16 +688,14 @@ class AutoVLCMEngine:
                                 clicked_by_template = True
                                 last_quest_click = now
 
-                                # Đếm vòng nhiệm vụ ngày: chỉ tính khi bấm nút hoàn thành/trả
-                                # nhiệm vụ, và chống đếm trùng cùng một hộp thoại.
                                 if self.cfg.get("auto_daily") and self.is_completion_template(name):
                                     if now - self.last_daily_count_time >= self.DAILY_COUNT_DEBOUNCE:
                                         self.daily_count += 1
                                         self.last_daily_count_time = now
                                         max_daily = self.cfg.get("max_daily", 20)
-                                        self.log(f"[NHIEM VU NGAY] Da hoan thanh {self.daily_count}/{max_daily} vong.")
+                                        self.log(f"[NHIEM VU NGAY] Đã hoàn thành {self.daily_count}/{max_daily} vòng.")
                                         if self.daily_count >= max_daily:
-                                            self.log("[NHIEM VU NGAY] Da du so vong, tu dong dung auto.")
+                                            self.log("[NHIEM VU NGAY] Đã đủ số vòng, tự động dừng auto.")
                                             self.running = False
                                 time.sleep(0.6)
                                 break
@@ -623,7 +703,7 @@ class AutoVLCMEngine:
                 if not self.running:
                     break
 
-                # 3. Phân tích chuyển động (Motion Detection) để phát hiện kẹt / đứng yên
+                # 4. Phân tích chuyển động (Motion Detection) để phát hiện kẹt / đứng yên
                 if screen is not None and last_screen is not None and screen.shape == last_screen.shape:
                     diff = cv2.absdiff(screen, last_screen).mean()
                     if diff < self.cfg.get("motion_threshold", 2.2):
@@ -634,8 +714,11 @@ class AutoVLCMEngine:
                     motion_idle_count = 0
                 last_screen = screen
 
-                # 4. Tự động tìm đường / Nhấp dòng nhiệm vụ
-                need_quest_click = (now - last_quest_click > 10.0) or (motion_idle_count >= 5)
+                # 5. Tự động tìm đường / Nhấp dòng nhiệm vụ
+                # QUAN TRỌNG: Khi bật Train Bãi (auto_return_train=True) và không bật Nhiệm vụ ngày,
+                # TUYỆT ĐỐI KHÔNG CLICK DÒNG NHIỆM VỤ để tránh bị kéo đi làm quest!
+                allow_quest_click = self.cfg.get("auto_daily", False) or not self.cfg.get("auto_return_train", False)
+                need_quest_click = allow_quest_click and ((now - last_quest_click > 10.0) or (motion_idle_count >= 5))
                 if need_quest_click and not clicked_by_template:
                     self.log(f"[TÌM ĐƯỜNG] Click bảng nhiệm vụ tại ({qx}, {qy})...")
                     GameWindowCapture.post_click(self.hwnd, qx, qy)
@@ -646,8 +729,9 @@ class AutoVLCMEngine:
                     # Luôn thử bấm thoại NPC sau khi đã chạy tới nơi
                     GameWindowCapture.post_click(self.hwnd, nx, ny)
 
-                # 5. Tự động Đánh quái & Hệ thống Combo Skill theo môn phái
-                if self.cfg.get("auto_attack", True):
+                # 6. Tự động Đánh quái & Hệ thống Combo Skill theo môn phái
+                # Chỉ bật đánh khi KHÔNG trong quá trình di chuyển về bãi train
+                if not self.is_navigating_to_train and self.cfg.get("auto_attack", True):
                     if now - last_combat_key_time > self.cfg.get("attack_interval", 1.5):
                         # Phím Z: Bật/Tắt tự đánh chuẩn trong VLCM (Phím A là Bế quan)
                         GameWindowCapture.post_key(self.hwnd, ord('Z'))
@@ -657,8 +741,8 @@ class AutoVLCMEngine:
                     if self.cfg.get("use_skills", True):
                         self.execute_skill_rotation()
 
-                # 6. Tự động Nhặt đồ (Phím cách / Space: Nhặt nhanh)
-                if self.cfg.get("auto_pickup", True):
+                # 7. Tự động Nhặt đồ (Phím cách / Space: Nhặt nhanh)
+                if not self.is_navigating_to_train and self.cfg.get("auto_pickup", True):
                     GameWindowCapture.post_key(self.hwnd, win32con.VK_SPACE)
 
                 # 7. Tự động Bơm Máu / Mana theo phím người dùng gán trong config (hp_key/mp_key)
@@ -730,7 +814,11 @@ class ModernAutoVLCMGUI:
             "potion_delay": 3.0,
             "auto_daily": True,
             "max_daily": 20,
-            "auto_return_train": False,
+            "auto_revive": True,
+            "revive_ratio_x": 0.46,
+            "revive_ratio_y": 0.58,
+            "auto_return_train": True,
+            "run_train_on_start": False,
             "train_map_name": "",
             "train_x": "",
             "train_y": "",
@@ -797,7 +885,7 @@ class ModernAutoVLCMGUI:
 
         self.lbl_status = tk.Label(
             header,
-            text="Trạng thái: ĐANG CHỜ (Bấm F9 để BẮT ĐẦU - F10 để DỪNG)",
+            text="Trạng thái: ĐANG CHỜ (F9: Bắt đầu | F10: Dừng | F8: Về bãi train)",
             font=("Segoe UI", 9, "bold"),
             fg="#94a3b8",
             bg="#0f172a"
@@ -915,13 +1003,40 @@ class ModernAutoVLCMGUI:
 
         # ==================== TAB BÃI TRAIN & TỰ QUAY LẠI ====================
         tk.Label(tab_train, text="Thiết Lập Bãi Train & Tự Quay Lại", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=3)
-        self.var_auto_return_train = tk.BooleanVar(value=bool(self.config.get("auto_return_train", False)))
-        ttk.Checkbutton(tab_train, text="Tự động quay lại bãi train khi về thành", variable=self.var_auto_return_train, command=self.update_cfg).pack(anchor="w", pady=4)
+
+        f_train_opts = tk.Frame(tab_train)
+        f_train_opts.pack(fill="x", pady=2)
+        self.var_auto_return_train = tk.BooleanVar(value=bool(self.config.get("auto_return_train", True)))
+        ttk.Checkbutton(f_train_opts, text="Tự động quay lại bãi train khi về thành", variable=self.var_auto_return_train, command=self.update_cfg).pack(side="left")
+        self.var_run_train_on_start = tk.BooleanVar(value=bool(self.config.get("run_train_on_start", False)))
+        ttk.Checkbutton(f_train_opts, text="Tự chạy về bãi train khi bấm Bắt Đầu [F9]", variable=self.var_run_train_on_start, command=self.update_cfg).pack(side="left", padx=15)
+
+        # Khung cài đặt Hồi Sinh (Cách 2: Tọa độ & Thanh Máu HP)
+        f_revive_box = tk.LabelFrame(tab_train, text=" 🛡️ Cơ Chế Hồi Sinh (Cách 2: Theo Tọa Độ & Thanh Máu HP - Không Cần Ảnh Mẫu) ", font=("Segoe UI", 9, "bold"), padx=8, pady=6)
+        f_revive_box.pack(fill="x", pady=6)
+
+        f_rev_sub = tk.Frame(f_revive_box)
+        f_rev_sub.pack(fill="x", pady=2)
+        self.var_auto_revive = tk.BooleanVar(value=bool(self.config.get("auto_revive", True)))
+        ttk.Checkbutton(f_rev_sub, text="Tự Hồi Sinh khi chết", variable=self.var_auto_revive, command=self.update_cfg).pack(side="left")
+
+        tk.Label(f_rev_sub, text="Tỷ lệ nút Hồi sinh (X / Y):").pack(side="left", padx=(15, 4))
+        self.ent_revive_x = ttk.Entry(f_rev_sub, width=6)
+        self.ent_revive_x.insert(0, str(self.config.get("revive_ratio_x", 0.46)))
+        self.ent_revive_x.pack(side="left", padx=2)
+        self.ent_revive_x.bind("<FocusOut>", lambda e: self.update_cfg())
+
+        self.ent_revive_y = ttk.Entry(f_rev_sub, width=6)
+        self.ent_revive_y.insert(0, str(self.config.get("revive_ratio_y", 0.58)))
+        self.ent_revive_y.pack(side="left", padx=2)
+        self.ent_revive_y.bind("<FocusOut>", lambda e: self.update_cfg())
+
+        ttk.Button(f_rev_sub, text="🧪 Thử Click Nút Hồi Sinh", command=self.btn_test_revive_click).pack(side="left", padx=10)
 
         f_train_map = tk.Frame(tab_train)
         f_train_map.pack(fill="x", pady=4)
         tk.Label(f_train_map, text="Tên Map train:").pack(side="left")
-        self.cb_train_map = ttk.Combobox(f_train_map, values=["Chiến Trường", "Đào Hoa Đảo", "Cổ Mộ", "Cổ Mộ Phái", "Tương Dương", "Biện Kinh", "Lâm An", "Thục Cương Sơn", "Vô Lượng Sơn", "Chung Nam Sơn"], width=24)
+        self.cb_train_map = ttk.Combobox(f_train_map, values=["Đào Hoa Đảo", "Cổ Mộ Phái", "Tương Dương", "Biện Kinh", "Lâm An"], width=24)
         self.cb_train_map.set(str(self.config.get("train_map_name", "")))
         self.cb_train_map.pack(side="left", padx=5)
         self.cb_train_map.bind("<<ComboboxSelected>>", lambda e: self.update_cfg())
@@ -940,8 +1055,7 @@ class ModernAutoVLCMGUI:
         self.ent_train_y.pack(side="left", padx=4)
         self.ent_train_y.bind("<FocusOut>", lambda e: self.update_cfg())
 
-        ttk.Button(tab_train, text="🎯 Lấy Tọa Độ & Vị Trí Hiện Tại", command=self.btn_capture_train_spot).pack(anchor="w", pady=6)
-        tk.Label(tab_train, text="Nút trên đọc tọa độ cyan trên mini-map bằng OpenCV/NumPy, không cần cài Tesseract; nếu chưa đọc được, hãy điền Map/X/Y thủ công.", fg="#64748b", wraplength=640, justify="left").pack(anchor="w", pady=2)
+        ttk.Button(f_train_xy, text="🎯 Lấy Vị Trí Hiện Tại", command=self.btn_capture_train_spot).pack(side="left", padx=10)
 
         f_train_method = tk.Frame(tab_train)
         f_train_method.pack(fill="x", pady=6)
@@ -959,28 +1073,48 @@ class ModernAutoVLCMGUI:
         self.ent_teleport_key.bind("<FocusOut>", lambda e: self.update_cfg())
         tk.Label(f_teleport, text="(vd F5, 6, 7; chỉ dùng khi chọn cách truyền tống)", fg="#64748b").pack(side="left", padx=4)
 
-        f_map_ratio = tk.LabelFrame(tab_train, text=" Tọa độ nút bản đồ theo tỷ lệ màn hình (dùng khi chưa có ảnh mẫu map_input/map_go) ", font=("Segoe UI", 9, "bold"), padx=8, pady=6)
-        f_map_ratio.pack(fill="x", pady=8)
-        tk.Label(f_map_ratio, text="Ô nhập tọa độ X/Y:").pack(side="left")
-        self.ent_map_input_x = ttk.Entry(f_map_ratio, width=6)
-        self.ent_map_input_x.insert(0, str(self.config.get("map_input_ratio_x", 0.50)))
+        # Nút điều khiển nhanh cho Bãi Train
+        f_train_actions = tk.Frame(tab_train)
+        f_train_actions.pack(fill="x", pady=6)
+        ttk.Button(f_train_actions, text="🏃 Chạy Về Bãi Train Ngay [F8]", command=self.trigger_return_train_now).pack(side="left", padx=2)
+        ttk.Button(f_train_actions, text="🧪 Thử Mở Map & Điền Tọa Độ", command=self.btn_test_map_destination).pack(side="left", padx=8)
+
+        f_map_ratio = tk.LabelFrame(tab_train, text=" Tọa độ nút bản đồ theo tỷ lệ màn hình (tùy chỉnh click ô X, ô Y, nút Đi) ", font=("Segoe UI", 9, "bold"), padx=8, pady=6)
+        f_map_ratio.pack(fill="x", pady=6)
+
+        f_mr1 = tk.Frame(f_map_ratio)
+        f_mr1.pack(fill="x", pady=2)
+        tk.Label(f_mr1, text="Ô nhập X (X/Y):").pack(side="left")
+        self.ent_map_input_x = ttk.Entry(f_mr1, width=6)
+        self.ent_map_input_x.insert(0, str(self.config.get("map_input_ratio_x", 0.48)))
         self.ent_map_input_x.pack(side="left", padx=3)
         self.ent_map_input_x.bind("<FocusOut>", lambda e: self.update_cfg())
-        self.ent_map_input_y = ttk.Entry(f_map_ratio, width=6)
+        self.ent_map_input_y = ttk.Entry(f_mr1, width=6)
         self.ent_map_input_y.insert(0, str(self.config.get("map_input_ratio_y", 0.78)))
         self.ent_map_input_y.pack(side="left", padx=3)
         self.ent_map_input_y.bind("<FocusOut>", lambda e: self.update_cfg())
-        tk.Label(f_map_ratio, text="Nút Đi X/Y:").pack(side="left", padx=(10, 0))
-        self.ent_map_go_x = ttk.Entry(f_map_ratio, width=6)
+
+        tk.Label(f_mr1, text="Ô nhập Y (X/Y):").pack(side="left", padx=(10, 0))
+        self.ent_map_input_y_x = ttk.Entry(f_mr1, width=6)
+        self.ent_map_input_y_x.insert(0, str(self.config.get("map_input_y_ratio_x", 0.54)))
+        self.ent_map_input_y_x.pack(side="left", padx=3)
+        self.ent_map_input_y_x.bind("<FocusOut>", lambda e: self.update_cfg())
+        self.ent_map_input_y_y = ttk.Entry(f_mr1, width=6)
+        self.ent_map_input_y_y.insert(0, str(self.config.get("map_input_y_ratio_y", 0.78)))
+        self.ent_map_input_y_y.pack(side="left", padx=3)
+        self.ent_map_input_y_y.bind("<FocusOut>", lambda e: self.update_cfg())
+
+        tk.Label(f_mr1, text="Nút Đi (X/Y):").pack(side="left", padx=(10, 0))
+        self.ent_map_go_x = ttk.Entry(f_mr1, width=6)
         self.ent_map_go_x.insert(0, str(self.config.get("map_go_ratio_x", 0.62)))
         self.ent_map_go_x.pack(side="left", padx=3)
         self.ent_map_go_x.bind("<FocusOut>", lambda e: self.update_cfg())
-        self.ent_map_go_y = ttk.Entry(f_map_ratio, width=6)
+        self.ent_map_go_y = ttk.Entry(f_mr1, width=6)
         self.ent_map_go_y.insert(0, str(self.config.get("map_go_ratio_y", 0.78)))
         self.ent_map_go_y.pack(side="left", padx=3)
         self.ent_map_go_y.bind("<FocusOut>", lambda e: self.update_cfg())
 
-        tk.Label(tab_train, text="Kích hoạt sau khi bấm templates/hoi_sinh.png. Có thể thêm templates/map_input.png, templates/map_go.png, templates/city_tuongduong.png để bấm/xác nhận chính xác hơn.", fg="#64748b", wraplength=640, justify="left").pack(anchor="w", pady=2)
+        tk.Label(tab_train, text="Lưu ý: Khi ở chế độ Train Bãi, auto tự động khóa click nhiệm vụ để không bị kéo đi làm quest.", fg="#64748b", wraplength=640, justify="left").pack(anchor="w", pady=2)
 
         # ==================== TAB TỌA ĐỘ ====================
         tk.Label(tab_coords, text="Tọa độ giao diện VLCM chuẩn (Tự tính toán co giãn theo kích thước game):", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=3)
@@ -1426,9 +1560,24 @@ class ModernAutoVLCMGUI:
         except ValueError:
             pass
 
-        # Bãi train & tự quay lại sau hồi sinh.
+        # Bãi train & tự quay lại sau hồi sinh & hồi sinh Cách 2.
         if hasattr(self, "var_auto_return_train"):
             self.config["auto_return_train"] = bool(self.var_auto_return_train.get())
+            if hasattr(self, "var_run_train_on_start"):
+                self.config["run_train_on_start"] = bool(self.var_run_train_on_start.get())
+            if hasattr(self, "var_auto_revive"):
+                self.config["auto_revive"] = bool(self.var_auto_revive.get())
+            if hasattr(self, "ent_revive_x"):
+                try:
+                    self.config["revive_ratio_x"] = max(0.0, min(1.0, float(self.ent_revive_x.get())))
+                except ValueError:
+                    pass
+            if hasattr(self, "ent_revive_y"):
+                try:
+                    self.config["revive_ratio_y"] = max(0.0, min(1.0, float(self.ent_revive_y.get())))
+                except ValueError:
+                    pass
+
             self.config["train_map_name"] = self.cb_train_map.get().strip()
             self.config["train_x"] = self.ent_train_x.get().strip()
             self.config["train_y"] = self.ent_train_y.get().strip()
@@ -1437,15 +1586,18 @@ class ModernAutoVLCMGUI:
             raw_teleport = self.ent_teleport_key.get().strip().upper()
             self.config["teleport_key"] = raw_teleport if AutoVLCMEngine.vk_from_key_name(raw_teleport) else ""
             for cfg_key, entry in (
-                ("map_input_ratio_x", self.ent_map_input_x),
-                ("map_input_ratio_y", self.ent_map_input_y),
-                ("map_go_ratio_x", self.ent_map_go_x),
-                ("map_go_ratio_y", self.ent_map_go_y),
+                ("map_input_ratio_x", getattr(self, "ent_map_input_x", None)),
+                ("map_input_ratio_y", getattr(self, "ent_map_input_y", None)),
+                ("map_input_y_ratio_x", getattr(self, "ent_map_input_y_x", None)),
+                ("map_input_y_ratio_y", getattr(self, "ent_map_input_y_y", None)),
+                ("map_go_ratio_x", getattr(self, "ent_map_go_x", None)),
+                ("map_go_ratio_y", getattr(self, "ent_map_go_y", None)),
             ):
-                try:
-                    self.config[cfg_key] = max(0.0, min(1.0, float(entry.get())))
-                except ValueError:
-                    pass
+                if entry is not None:
+                    try:
+                        self.config[cfg_key] = max(0.0, min(1.0, float(entry.get())))
+                    except ValueError:
+                        pass
 
         # Cập nhật danh sách skill được chọn & cooldown
         sel_skills = [k for k, v in self.skill_vars.items() if v.get()]
@@ -1526,6 +1678,59 @@ class ModernAutoVLCMGUI:
         self.log(f"[TEST] Gửi click ngầm vào Nhiệm Vụ tại ({qx}, {qy})...")
         GameWindowCapture.post_click(self.selected_hwnd, qx, qy)
 
+    def btn_test_revive_click(self):
+        """Gửi 1 click ngầm vào đúng tọa độ nút Hồi sinh theo tỷ lệ cấu hình để kiểm tra trực quan."""
+        if not self.selected_hwnd or not win32gui.IsWindow(self.selected_hwnd):
+            messagebox.showwarning("Cảnh báo", "Vui lòng chọn cửa sổ game hợp lệ trước!")
+            return
+        rect = win32gui.GetClientRect(self.selected_hwnd)
+        w = max(rect[2] - rect[0], 800)
+        h = max(rect[3] - rect[1], 600)
+        try:
+            rx_pct = float(self.ent_revive_x.get())
+            ry_pct = float(self.ent_revive_y.get())
+        except ValueError:
+            rx_pct, ry_pct = 0.46, 0.58
+        rx = int(w * rx_pct)
+        ry = int(h * ry_pct)
+        self.log(f"[TEST HỒI SINH] Gửi click ngầm vào nút Hồi Sinh tại ({rx}, {ry}) [tỷ lệ: {rx_pct*100:.1f}%, {ry_pct*100:.1f}%]...")
+        GameWindowCapture.post_click(self.selected_hwnd, rx, ry)
+
+    def btn_test_map_destination(self):
+        """Test mở bản đồ M, điền X, Y và bấm nút Đi."""
+        if not self.selected_hwnd or not win32gui.IsWindow(self.selected_hwnd):
+            messagebox.showwarning("Cảnh báo", "Vui lòng chọn cửa sổ game hợp lệ trước!")
+            return
+        self.update_cfg()
+        test_engine = AutoVLCMEngine(self.selected_hwnd, self.config, self.log)
+        def _run_test():
+            self.log("[TEST BẢN ĐỒ] Bắt đầu thử mở bản đồ M và điền tọa độ...")
+            GameWindowCapture.post_key(self.selected_hwnd, ord('M'))
+            time.sleep(1.2)
+            test_engine._submit_map_destination(use_ratio_fallback=True)
+            time.sleep(1.0)
+            GameWindowCapture.post_key(self.selected_hwnd, win32con.VK_ESCAPE)
+            self.log("[TEST BẢN ĐỒ] Đã hoàn tất thử nghiệm bản đồ.")
+        threading.Thread(target=_run_test, daemon=True).start()
+
+    def trigger_return_train_now(self):
+        """Kích hoạt tức thì quay lại bãi train (phím tắt F8 hoặc nút bấm)."""
+        if not self.selected_hwnd or not win32gui.IsWindow(self.selected_hwnd):
+            messagebox.showwarning("Cảnh báo", "Chưa chọn cửa sổ game hợp lệ!")
+            return
+        self.update_cfg()
+        if self.engine and self.engine.running:
+            self.log("[F8 / THỦ CÔNG] Đã nhận lệnh: Đang cho nhân vật chạy về bãi train...")
+            self.engine.need_return_to_train = True
+        else:
+            self.log("[F8 / THỦ CÔNG] Auto chưa chạy; thực thi quy trình về bãi train 1 lần...")
+            engine_once = AutoVLCMEngine(self.selected_hwnd, self.config, self.log)
+            engine_once.running = True
+            def _run_once():
+                engine_once._return_to_train_spot()
+                self.log("[F8 / THỦ CÔNG] Hoàn tất quy trình chạy về bãi train.")
+            threading.Thread(target=_run_once, daemon=True).start()
+
     def toggle_auto(self):
         if self.engine and self.engine.running:
             self.stop_auto()
@@ -1551,23 +1756,23 @@ class ModernAutoVLCMGUI:
         self.worker_thread = threading.Thread(target=self.engine.run_loop, daemon=True)
         self.worker_thread.start()
 
-        self.lbl_status.config(text="Trạng thái: ĐANG CHẠY AUTO NGẦM... (Bấm F10 để Dừng)", fg="#22c55e")
+        self.lbl_status.config(text="Trạng thái: ĐANG CHẠY AUTO NGẦM... (Bấm F10 để Dừng | F8: Về bãi train)", fg="#22c55e")
         self.btn_toggle.config(text="⏹ DỪNG AUTO [F10]", bg="#ef4444", activebackground="#dc2626")
 
     def stop_auto(self):
         if self.engine:
             self.engine.stop()
-        self.lbl_status.config(text="Trạng thái: ĐÃ DỪNG (Bấm F9 để Bắt đầu)", fg="#94a3b8")
+        self.lbl_status.config(text="Trạng thái: ĐÃ DỪNG (F9: Bắt đầu | F10: Dừng | F8: Về bãi train)", fg="#94a3b8")
         self.btn_toggle.config(text="▶ BẮT ĐẦU AUTO NGẦM [F9]", bg="#16a34a", activebackground="#15803d")
 
     def _on_engine_finished(self):
         # Vòng lặp tự kết thúc (đủ vòng nhiệm vụ ngày, cửa sổ game đóng...):
         # đưa nút bấm và dòng trạng thái về trạng thái chờ.
-        self.lbl_status.config(text="Trạng thái: ĐÃ DỪNG (Bấm F9 để Bắt đầu)", fg="#94a3b8")
+        self.lbl_status.config(text="Trạng thái: ĐÃ DỪNG (F9: Bắt đầu | F10: Dừng | F8: Về bãi train)", fg="#94a3b8")
         self.btn_toggle.config(text="▶ BẮT ĐẦU AUTO NGẦM [F9]", bg="#16a34a", activebackground="#15803d")
 
     def init_global_hotkeys(self):
-        """Lắng nghe phím F9 / F10 toàn cục ngay cả khi đang ở ứng dụng khác"""
+        """Lắng nghe phím F8 / F9 / F10 toàn cục ngay cả khi đang ở ứng dụng khác"""
         if not HAS_PYNPUT:
             return
         def on_press(key):
@@ -1576,6 +1781,8 @@ class ModernAutoVLCMGUI:
                     self.root.after(0, self.start_auto)
                 elif key == keyboard.Key.f10:
                     self.root.after(0, self.stop_auto)
+                elif key == keyboard.Key.f8:
+                    self.root.after(0, self.trigger_return_train_now)
             except Exception:
                 pass
 
