@@ -1,6 +1,22 @@
 # Bản sửa auto_vlcm — 2026-11-29
 
-## Bản v2 (mới nhất)
+## Bản v3 (Khắc phục Hồi sinh & Chạy về bãi train)
+
+1. **Hồi sinh Cách 2 (Không cần ảnh mẫu):**
+   - Tự động nhận diện nhân vật chết qua vùng thanh máu HP ở góc trên bên trái (máu về 0 / mất pixel đỏ) kết hợp nhân vật đứng yên.
+   - Click tự động vào tọa độ nút Hồi Sinh an toàn / Về thành (mặc định theo tỷ lệ chuẩn `46% ngang, 58% dọc`).
+   - Thêm ô chỉnh tỷ lệ tọa độ Hồi Sinh và nút `🧪 Thử Click Nút Hồi Sinh` ngay trên giao diện để kiểm tra chuột ảo có bấm trúng nút trong game không.
+2. **Khắc phục lỗi về thành tự động bấm auto (Z) chứ không chạy về bãi train:**
+   - Khi đang kích hoạt quy trình quay lại bãi train (`is_navigating_to_train`): **KHÓA TOÀN BỘ** việc gửi phím `Z` (tự đánh), **KHÓA** việc click bảng nhiệm vụ (`qx, qy`), **KHÓA** spam skill.
+   - Khi ở chế độ Train Bãi (bật `auto_return_train` và không bật `auto_daily`): Bot **KHÔNG BAO GIỜ** click vào dòng nhiệm vụ (`qx, qy`) để nhân vật không bị kéo đi làm quest lung tung.
+   - Hỗ trợ điền chuẩn xác 2 ô số riêng biệt (ô X và ô Y) trên bản đồ `M`, bấm nút Đi và gửi phím `Enter`.
+   - Sau khi nhân vật di chuyển tới bãi train xong xuôi, bot mới bật lại tự đánh (phím `Z`) và xoay tua combo skill.
+3. **Thêm phím tắt & nút thao tác khẩn cấp:**
+   - Phím tắt toàn cục **`F8`** (hoặc nút `🏃 Chạy Về Bãi Train Ngay` trên giao diện): Cho phép kích hoạt lệnh mở map/truyền tống chạy về bãi train ngay lập tức bất cứ lúc nào.
+   - Nút `🧪 Thử Mở Map & Điền Tọa Độ`: Kiểm tra chuột ảo điền tọa độ trên bản đồ M có chuẩn chưa.
+   - Tùy chọn `[x] Tự chạy về bãi train khi bấm Bắt Đầu [F9]`: Giúp người chơi khi đứng ở thành bấm F9 là bot tự chạy ra bãi train trước.
+
+## Bản v2
 
 1. **Gán phím bơm máu/mana ngay trên giao diện.** Thêm ô "Phím máu", "Phím mana" và "Chu kỳ bơm (giây)"; không cần sửa `config_vlcm.json` bằng tay nữa. Nhãn cũ "Bơm Máu [1] / Bơm Mana [2]" gây hiểu nhầm đã được bỏ.
 2. **Đếm vòng nhiệm vụ ngày đã có logic thật.** Khi auto bấm nút hoàn thành/trả nhiệm vụ nhận diện bằng ảnh mẫu (tên file chứa `hoanthanh`, `hoan_thanh`, `tra_nhiem`, `tranhiem` hoặc `complete`), bộ đếm tăng 1, nhật ký báo tiến độ `x/20`, và auto tự dừng khi đủ số vòng tối đa. Có chống đếm trùng cùng một hộp thoại (cách nhau tối thiểu 8 giây). Chưa có ảnh mẫu thì nhật ký vẫn cảnh báo rõ.
