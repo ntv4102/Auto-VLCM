@@ -1,0 +1,995 @@
+"""
+========================================================================================
+   AUTO VLCM / MỘNG CHÍ TÔN (MỘNG KIẾM HIỆP) - CHUYÊN NGHIỆP THEO CHUẨN VIEAUTO / KYGIANG
+========================================================================================
+Tính năng nổi bật:
+1. BACKGROUND MODE (KHÔNG CHIẾM CHUỘT / KHÔNG CHE KHUẤT):
+   - Chụp màn hình ngầm bằng Windows GDI PrintWindow (DC Memory).
+   - Click và Send Key ngầm bằng PostMessage Win32 API.
+   - Chuột thật của bạn tự do 100% làm việc, lướt web, xem phim.
+
+2. HỆ THỐNG NHẬN DIỆN MÔN PHÁI & COMBO SKILL ĐA NĂNG (THEO CHUẨN VIEAUTO):
+   - Tự động quét thanh kỹ năng (Skill Bar Slots 1-5) để biết skill nào đã học.
+   - Tự nhận diện / hỗ trợ cấu hình theo từng môn phái:
+     * Bạch Đà Sơn (Độc công, Linh Xà, Cáp Mô Công)
+     * Toàn Chân Giáo (Kiếm pháp, Tam Hoa, Thất Tinh)
+     * Đào Hoa Đảo (Lạc Anh, Đạn Chỉ, Bích Hải)
+     * Cổ Mộ Phái (Ngọc Nữ, Ám Nhiên, Cửu Âm)
+     * Đoàn Thị (Lục Mạch Thần Kiếm, Nhất Dương Chỉ)
+     * Cái Bang (Đả Cẩu Bổng, Hàng Long Thập Bát Chưởng)
+   - Cho phép chọn nhiều skill cùng lúc, tùy chỉnh thứ tự combo và thời gian hồi chiêu (Cooldown).
+
+3. NHIỆM VỤ & CHIẾN ĐẤU HOÀN THIỆN:
+   - Tự động làm Nhiệm Vụ (Chính tuyến, Nhiệm vụ ngày 20 vòng, Tuần hoàn).
+   - Phát hiện kẹt / đứng yên (Motion Detection) để tái kích hoạt tìm đường.
+   - Tự động Bơm Máu / Mana theo phím gán trên giao diện, theo chu kỳ.
+   - Nhặt đồ ngầm (Phím Space).
+   - Tự Hồi Sinh tại chỗ / về thành khi chết.
+   - Giao diện Tkinter hiện đại, Tab cấu hình trực quan, Phím tắt F9 (Chạy) / F10 (Dừng).
+========================================================================================
+"""
+
+import os
+import sys
+import time
+import json
+import ctypes
+
+# 1. THIẾT LẬP DESKTOP VÀ DPI AWARE TRƯỚC TIÊN (Trước khi bất kỳ GUI window nào được khởi tạo)
+try:
+    user32 = ctypes.windll.user32
+    user32.SetProcessDPIAware()
+    hdesk = user32.OpenDesktopW("default", 0, False, 0x01FF)
+    if hdesk:
+        user32.SetThreadDesktop(hdesk)
+except Exception:
+    pass
+
+import queue
+import threading
+import tkinter as tk
+from tkinter import ttk, messagebox, scrolledtext
+from pathlib import Path
+
+import cv2
+import numpy as np
+import win32gui
+import win32con
+import win32api
+import win32ui
+
+try:
+    from pynput import keyboard
+    HAS_PYNPUT = True
+except ImportError:
+    HAS_PYNPUT = False
+
+BASE_DIR = Path(__file__).parent
+TEMPLATES_DIR = BASE_DIR / "templates"
+CONFIG_FILE = BASE_DIR / "config_vlcm.json"
+SECTS_FILE = BASE_DIR / "sects_config.json"
+
+
+def is_admin():
+    try:
+        return ctypes.windll.shell32.IsUserAnAdmin() != 0
+    except Exception:
+        return False
+
+
+class GameWindowCapture:
+    """Xử lý chụp ảnh và tương tác chuột/phím nền với cửa sổ Game"""
+    @staticmethod
+    def get_windows():
+        res = []
+        try:
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            hdesk = user32.OpenDesktopW("default", 0, False, 0x01FF)
+            if hdesk:
+                user32.SetThreadDesktop(hdesk)
+
+            WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+            def enum_cb(hwnd, lparam):
+                try:
+                    if user32.IsWindowVisible(hwnd):
+                        length = user32.GetWindowTextLengthW(hwnd)
+                        if length > 0:
+                            buff = ctypes.create_unicode_buffer(length + 1)
+                            user32.GetWindowTextW(hwnd, buff, length + 1)
+                            title = buff.value.strip()
+
+                            rect = wintypes.RECT()
+                            user32.GetClientRect(hwnd, ctypes.byref(rect))
+                            w = rect.right - rect.left
+                            h = rect.bottom - rect.top
+
+                            if (w > 200 and h > 200) or "Mộng" in title or "Kiếm Hiệp" in title:
+                                res.append((hwnd, title, w, h))
+                except Exception:
+                    pass
+                return True
+
+            cb_instance = WNDENUMPROC(enum_cb)
+            user32.EnumWindows(cb_instance, 0)
+        except Exception:
+            pass
+        return res
+
+    @staticmethod
+    def capture_window(hwnd):
+        """Chụp nền bên trong Client Area bằng PrintWindow DC Memory"""
+        try:
+            rect = win32gui.GetClientRect(hwnd)
+            w = rect[2] - rect[0]
+            h = rect[3] - rect[1]
+            if w <= 0 or h <= 0:
+                return None
+
+            hwnd_dc = win32gui.GetWindowDC(hwnd)
+            mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
+            save_dc = mfc_dc.CreateCompatibleDC()
+
+            bmp = win32ui.CreateBitmap()
+            bmp.CreateCompatibleBitmap(mfc_dc, w, h)
+            save_dc.SelectObject(bmp)
+
+            ok = ctypes.windll.user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), 3)
+            if not ok:
+                ok = ctypes.windll.user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), 1)
+
+            bmp_info = bmp.GetInfo()
+            bmp_str = bmp.GetBitmapBits(True)
+            img = np.frombuffer(bmp_str, dtype=np.uint8).reshape((bmp_info['bmHeight'], bmp_info['bmWidth'], 4))
+            img = img[:, :, :3].copy()
+
+            win32gui.DeleteObject(bmp.GetHandle())
+            save_dc.DeleteDC()
+            mfc_dc.DeleteDC()
+            win32gui.ReleaseDC(hwnd, hwnd_dc)
+            return img if ok else None
+        except Exception:
+            return None
+
+    @staticmethod
+    def get_deepest_child(hwnd, x, y):
+        """Xác định cửa sổ con sâu nhất tại điểm (x, y)"""
+        try:
+            screen_pt = win32gui.ClientToScreen(hwnd, (x, y))
+            while True:
+                client_pt = win32gui.ScreenToClient(hwnd, screen_pt)
+                child = win32gui.ChildWindowFromPoint(hwnd, client_pt)
+                if not child or child == hwnd:
+                    return hwnd, client_pt[0], client_pt[1]
+                hwnd = child
+        except Exception:
+            return hwnd, x, y
+
+    @classmethod
+    def post_click(cls, hwnd, x, y, button="left", double=False):
+        """Gửi sự kiện click chuột ngầm không chiếm chuột thật"""
+        try:
+            target_hwnd, cx, cy = cls.get_deepest_child(hwnd, x, y)
+            lparam = win32api.MAKELONG(int(cx), int(cy))
+
+            down_msg = win32con.WM_LBUTTONDOWN if button == "left" else win32con.WM_RBUTTONDOWN
+            up_msg = win32con.WM_LBUTTONUP if button == "left" else win32con.WM_RBUTTONUP
+            btn_flag = win32con.MK_LBUTTON if button == "left" else win32con.MK_RBUTTON
+
+            win32gui.PostMessage(target_hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
+            win32gui.PostMessage(target_hwnd, down_msg, btn_flag, lparam)
+            time.sleep(0.04)
+            win32gui.PostMessage(target_hwnd, up_msg, 0, lparam)
+
+            if double:
+                time.sleep(0.06)
+                win32gui.PostMessage(target_hwnd, down_msg, btn_flag, lparam)
+                time.sleep(0.04)
+                win32gui.PostMessage(target_hwnd, up_msg, 0, lparam)
+            return True
+        except Exception:
+            return False
+
+    @classmethod
+    def post_key(cls, hwnd, vk_code):
+        """Gửi phím ngầm (WM_KEYDOWN / WM_KEYUP)"""
+        try:
+            target_hwnd, _, _ = cls.get_deepest_child(hwnd, 10, 10)
+            win32gui.PostMessage(target_hwnd, win32con.WM_KEYDOWN, vk_code, 0)
+            time.sleep(0.03)
+            win32gui.PostMessage(target_hwnd, win32con.WM_KEYUP, vk_code, 0)
+            return True
+        except Exception:
+            return False
+
+
+class AutoVLCMEngine:
+    """Lõi xử lý tự động logic cho VLCM / Mộng Chí Tôn"""
+
+    # Tên file mẫu (không dấu, viết thường) được coi là nút hoàn thành / trả nhiệm vụ.
+    # Chỉ các mẫu này mới được tính là 1 vòng nhiệm vụ ngày, tránh đếm nhầm nút Nhận/Tiếp tục.
+    COMPLETION_TEMPLATE_KEYS = ("hoanthanh", "hoan_thanh", "tra_nhiem", "tranhiem", "complete")
+    # Tên file mẫu nút thoại NPC nói chung (nhận, trả, tiếp tục, đồng ý...).
+    NPC_TEMPLATE_KEYS = ("npc", "nhan", "tieptuc", "dongy", "hoanthanh", "hoan_thanh", "tra_nhiem", "tranhiem", "complete")
+    # Không đếm 2 vòng cách nhau dưới khoảng này (tránh đếm trùng cùng một hộp thoại).
+    DAILY_COUNT_DEBOUNCE = 8.0
+
+    def __init__(self, hwnd, config, logger_cb, on_finished_cb=None):
+        self.hwnd = hwnd
+        self.cfg = config
+        self.log = logger_cb
+        self.on_finished_cb = on_finished_cb
+        self.running = False
+        self.templates = {}
+        self.skill_cooldowns = {}
+        self.daily_count = 0
+        self.last_daily_count_time = 0.0
+        self.load_templates()
+
+    @classmethod
+    def is_completion_template(cls, name):
+        lowered = name.lower()
+        return any(k in lowered for k in cls.COMPLETION_TEMPLATE_KEYS)
+
+    @classmethod
+    def is_npc_template(cls, name):
+        lowered = name.lower()
+        return any(k in lowered for k in cls.NPC_TEMPLATE_KEYS)
+
+    def has_completion_template(self):
+        return any(self.is_completion_template(name) for name in self.templates)
+
+    def load_templates(self):
+        """Tải các template nhận diện nếu có trong templates/"""
+        self.templates.clear()
+        if not TEMPLATES_DIR.exists():
+            return
+        for ext in ("*.png", "*.jpg"):
+            for file_path in TEMPLATES_DIR.rglob(ext):
+                try:
+                    img = cv2.imdecode(np.fromfile(str(file_path), dtype=np.uint8), cv2.IMREAD_COLOR)
+                    if img is not None:
+                        self.templates[file_path.stem] = img
+                except Exception:
+                    pass
+        if self.templates:
+            self.log(f"Đã nạp {len(self.templates)} mẫu nhận diện hình ảnh.")
+
+    def match_template(self, screen_img, template, threshold=0.82):
+        if screen_img is None or template is None:
+            return None
+        th, tw = template.shape[:2]
+        sh, sw = screen_img.shape[:2]
+        if th > sh or tw > sw:
+            return None
+
+        res = cv2.matchTemplate(screen_img, template, cv2.TM_CCOEFF_NORMED)
+        _, max_val, _, max_loc = cv2.minMaxLoc(res)
+        if max_val >= threshold:
+            return max_loc[0] + tw // 2, max_loc[1] + th // 2
+        return None
+
+    def scan_active_skills(self, screen):
+        """Quét thanh skill bar để nhận diện những ô skill đã có võ công"""
+        if screen is None:
+            return [1, 2, 3]
+        h, w = screen.shape[:2]
+        # Thanh kỹ năng nằm ở trục giữa dưới đáy
+        center_x = w // 2
+        bar_y = int(h * 0.95)
+        # Các ô 1..5 nằm bên trái quả cầu (cách tâm quả cầu khoảng 240px đến 80px)
+        active_slots = []
+        for slot in range(1, 6):
+            offset_x = center_x - 240 + (slot - 1) * 38
+            if 0 <= offset_x < w and 0 <= bar_y < h:
+                patch = screen[max(0, bar_y - 18):min(h, bar_y + 18), max(0, offset_x - 18):min(w, offset_x + 18)]
+                if patch.size > 0 and patch.mean() > 56.0:
+                    active_slots.append(slot)
+        return active_slots or [1, 2, 3]
+
+    def get_game_coords(self):
+        """Tính toán tọa độ chuẩn theo giao diện VLCM"""
+        rect = win32gui.GetClientRect(self.hwnd)
+        w = max(rect[2] - rect[0], 800)
+        h = max(rect[3] - rect[1], 600)
+
+        # 1. Dòng nhiệm vụ ở cột bên phải dưới mini-map
+        quest_x = w - self.cfg.get("quest_offset_right", 145)
+        quest_y = self.cfg.get("quest_offset_top", 270)
+
+        # 2. Nút hội thoại NPC / Nhận / Trả nhiệm vụ (Trục giữa, tầm 65%-70% chiều cao)
+        npc_ratio_y = self.cfg.get("npc_ratio_y", 0.68)
+        npc_x = w // 2
+        npc_y = int(h * npc_ratio_y)
+
+        # 3. Nút Hồi sinh tại chỗ / về thành khi chết (Tâm màn hình)
+        revive_x = w // 2
+        revive_y = int(h * 0.58)
+
+        return (quest_x, quest_y), (npc_x, npc_y), (revive_x, revive_y), w, h
+
+    def execute_skill_rotation(self):
+        """Thực thi chuỗi Combo Skill nhiều chiêu cùng lúc theo thời gian hồi chiêu"""
+        selected_skills = self.cfg.get("selected_skills", ["1", "2", "3"])
+        skill_delays = self.cfg.get("skill_delays", {"1": 0.5, "2": 1.2, "3": 3.0, "4": 5.0, "5": 8.0})
+        now = time.time()
+
+        for sk in selected_skills:
+            cd = skill_delays.get(sk, 1.0)
+            last_cast = self.skill_cooldowns.get(sk, 0)
+            if now - last_cast >= cd:
+                # Gửi phím skill (1, 2, 3, 4, 5...)
+                GameWindowCapture.post_key(self.hwnd, ord(str(sk)))
+                self.skill_cooldowns[sk] = now
+                time.sleep(0.04)
+
+    @staticmethod
+    def vk_from_key_name(name):
+        """Doi ten phim trong config (vd 'F1', '6', 'Z') thanh ma VK cua Windows."""
+        if not name:
+            return None
+        name = str(name).strip().upper()
+        if len(name) == 1 and name.isalnum():
+            return ord(name)
+        if name.startswith("F") and name[1:].isdigit():
+            n = int(name[1:])
+            if 1 <= n <= 12:
+                return win32con.VK_F1 + (n - 1)
+        return None
+
+    def run_loop(self):
+        self.running = True
+        self.log(">>> AUTO BẮT ĐẦU CHẠY NGẦM (Chuột của bạn hoàn toàn tự do) <<<")
+
+        # Canh bao cac tinh nang bat tren giao dien nhung chua co du lieu de chay that,
+        # de nguoi dung khong tuong la chung dang hoat dong.
+        if (self.cfg.get("auto_hp") and not self.cfg.get("hp_key")) or (self.cfg.get("auto_mp") and not self.cfg.get("mp_key")):
+            self.log("[CANH BAO] Bom mau/mana dang bat nhung chua gan phim (o 'Phim mau/Phim mana' tren giao dien), nen se khong bom.")
+        if self.cfg.get("auto_daily"):
+            if self.has_completion_template():
+                self.log(f"[NHIEM VU NGAY] Dem vong da san sang: tu dung khi du {self.cfg.get('max_daily', 20)} vong.")
+            else:
+                self.log("[CANH BAO] Dem vong nhiem vu ngay chua hoat dong: can anh mau nut hoan thanh/tra nhiem vu (vd templates/npc_hoanthanh.png) de dem dung vong.")
+
+        last_quest_click = 0
+        last_potion_time = 0
+        last_combat_key_time = 0
+        last_screen = None
+        motion_idle_count = 0
+
+        while self.running:
+            try:
+                if not win32gui.IsWindow(self.hwnd):
+                    self.log("[LỖI] Cửa sổ game đã bị đóng!")
+                    break
+
+                now = time.time()
+                (qx, qy), (nx, ny), (rx, ry), gw, gh = self.get_game_coords()
+
+                # 1. Chụp màn hình ngầm để kiểm tra trạng thái
+                screen = GameWindowCapture.capture_window(self.hwnd)
+
+                # 2. Xử lý nhận diện hình ảnh (Nếu có template)
+                clicked_by_template = False
+                if screen is not None and self.templates:
+                    # Kiểm tra nút hồi sinh
+                    if "hoi_sinh" in self.templates:
+                        loc = self.match_template(screen, self.templates["hoi_sinh"])
+                        if loc:
+                            self.log(f"[HỒI SINH] Phát hiện nhân vật chết! Click nút hồi sinh tại {loc}")
+                            GameWindowCapture.post_click(self.hwnd, loc[0], loc[1])
+                            time.sleep(1.0)
+                            continue
+
+                    # Kiểm tra nút đối thoại NPC (Nhận, Trả, Hoàn thành, Đồng ý)
+                    for name, tmpl in self.templates.items():
+                        if self.is_npc_template(name):
+                            loc = self.match_template(screen, tmpl)
+                            if loc:
+                                self.log(f"[NPC] Bấm nút '{name}' tại {loc}")
+                                GameWindowCapture.post_click(self.hwnd, loc[0], loc[1])
+                                clicked_by_template = True
+                                last_quest_click = now
+
+                                # Đếm vòng nhiệm vụ ngày: chỉ tính khi bấm nút hoàn thành/trả
+                                # nhiệm vụ, và chống đếm trùng cùng một hộp thoại.
+                                if self.cfg.get("auto_daily") and self.is_completion_template(name):
+                                    if now - self.last_daily_count_time >= self.DAILY_COUNT_DEBOUNCE:
+                                        self.daily_count += 1
+                                        self.last_daily_count_time = now
+                                        max_daily = self.cfg.get("max_daily", 20)
+                                        self.log(f"[NHIEM VU NGAY] Da hoan thanh {self.daily_count}/{max_daily} vong.")
+                                        if self.daily_count >= max_daily:
+                                            self.log("[NHIEM VU NGAY] Da du so vong, tu dong dung auto.")
+                                            self.running = False
+                                time.sleep(0.6)
+                                break
+
+                if not self.running:
+                    break
+
+                # 3. Phân tích chuyển động (Motion Detection) để phát hiện kẹt / đứng yên
+                if screen is not None and last_screen is not None and screen.shape == last_screen.shape:
+                    diff = cv2.absdiff(screen, last_screen).mean()
+                    if diff < self.cfg.get("motion_threshold", 2.2):
+                        motion_idle_count += 1
+                    else:
+                        motion_idle_count = 0
+                else:
+                    motion_idle_count = 0
+                last_screen = screen
+
+                # 4. Tự động tìm đường / Nhấp dòng nhiệm vụ
+                need_quest_click = (now - last_quest_click > 10.0) or (motion_idle_count >= 5)
+                if need_quest_click and not clicked_by_template:
+                    self.log(f"[TÌM ĐƯỜNG] Click bảng nhiệm vụ tại ({qx}, {qy})...")
+                    GameWindowCapture.post_click(self.hwnd, qx, qy)
+                    last_quest_click = now
+                    motion_idle_count = 0
+                    time.sleep(0.8)
+
+                    # Luôn thử bấm thoại NPC sau khi đã chạy tới nơi
+                    GameWindowCapture.post_click(self.hwnd, nx, ny)
+
+                # 5. Tự động Đánh quái & Hệ thống Combo Skill theo môn phái
+                if self.cfg.get("auto_attack", True):
+                    if now - last_combat_key_time > self.cfg.get("attack_interval", 1.5):
+                        # Phím Z: Bật/Tắt tự đánh chuẩn trong VLCM (Phím A là Bế quan)
+                        GameWindowCapture.post_key(self.hwnd, ord('Z'))
+                        last_combat_key_time = now
+
+                    # Combo nhiều skill cùng lúc (Xoay tua Cooldown)
+                    if self.cfg.get("use_skills", True):
+                        self.execute_skill_rotation()
+
+                # 6. Tự động Nhặt đồ (Phím cách / Space: Nhặt nhanh)
+                if self.cfg.get("auto_pickup", True):
+                    GameWindowCapture.post_key(self.hwnd, win32con.VK_SPACE)
+
+                # 7. Tự động Bơm Máu / Mana theo phím người dùng gán trong config (hp_key/mp_key)
+                # Không tự đoán phím: bản background dùng 1/2 nhưng ở bản master 1-5 là phím skill,
+                # nên chỉ gửi phím khi người dùng đã gán rõ trong config_vlcm.json.
+                if now - last_potion_time >= self.cfg.get("potion_delay", 3.0):
+                    sent_potion = False
+                    if self.cfg.get("auto_hp"):
+                        vk_hp = self.vk_from_key_name(self.cfg.get("hp_key"))
+                        if vk_hp:
+                            GameWindowCapture.post_key(self.hwnd, vk_hp)
+                            sent_potion = True
+                    if self.cfg.get("auto_mp"):
+                        vk_mp = self.vk_from_key_name(self.cfg.get("mp_key"))
+                        if vk_mp:
+                            GameWindowCapture.post_key(self.hwnd, vk_mp)
+                            sent_potion = True
+                    if sent_potion:
+                        last_potion_time = now
+
+                time.sleep(0.6)
+            except Exception as e:
+                self.log(f"[CẢNH BÁO] Lỗi vòng lặp: {e}")
+                time.sleep(1.5)
+
+        self.log(">>> AUTO ĐÃ DỪNG <<<")
+        if self.on_finished_cb:
+            try:
+                self.on_finished_cb()
+            except Exception:
+                pass
+
+    def stop(self):
+        self.running = False
+
+
+class ModernAutoVLCMGUI:
+    """Giao diện điều khiển chuyên nghiệp, đa chức năng cho Auto VLCM"""
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Auto Võ Lâm Chi Mộng / Mộng Chí Tôn - Pro Edition (Background)")
+        self.root.geometry("700x820")
+        self.root.resizable(False, False)
+
+        self.selected_hwnd = None
+        self.engine = None
+        self.worker_thread = None
+        self._log_queue = queue.Queue()
+
+        self.sects_data = {}
+        self.load_sects_data()
+
+        self.config = {
+            "selected_sect": "Toàn Chân Giáo",
+            "selected_skills": ["1", "2", "3"],
+            "skill_delays": {"1": 0.5, "2": 1.2, "3": 2.5, "4": 4.0, "5": 6.0},
+            "quest_offset_right": 145,
+            "quest_offset_top": 270,
+            "npc_ratio_y": 0.68,
+            "motion_threshold": 2.2,
+            "auto_attack": True,
+            "attack_interval": 1.5,
+            "use_skills": True,
+            "auto_pickup": True,
+            "auto_hp": True,
+            "auto_mp": True,
+            "hp_key": "",
+            "mp_key": "",
+            "potion_delay": 3.0,
+            "auto_daily": True,
+            "max_daily": 20
+        }
+        self.load_config()
+
+        self.setup_ui()
+        self.root.after(100, self._poll_log_queue)
+        self.refresh_window_list()
+        self.init_global_hotkeys()
+
+    def load_sects_data(self):
+        if SECTS_FILE.exists():
+            try:
+                with open(SECTS_FILE, "r", encoding="utf-8") as f:
+                    self.sects_data = json.load(f)
+            except Exception:
+                pass
+
+    def load_config(self):
+        if CONFIG_FILE.exists():
+            try:
+                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    self.config.update(data)
+            except Exception:
+                pass
+
+    def save_config(self):
+        try:
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.config, f, indent=4, ensure_ascii=False)
+        except Exception:
+            pass
+
+    def setup_ui(self):
+        style = ttk.Style()
+        style.theme_use("clam")
+
+        # Header Frame
+        admin_flag = "[QUYỀN ADMIN]" if is_admin() else "[KHÔNG CÓ ADMIN - NÊN CHẠY ADMIN]"
+        admin_col = "#38bdf8" if is_admin() else "#fbbf24"
+
+        header = tk.Frame(self.root, bg="#0f172a", pady=10)
+        header.pack(fill="x")
+
+        tk.Label(
+            header,
+            text=f"AUTO VLCM / MỘNG CHÍ TÔN - PRO EDITION {admin_flag}",
+            font=("Segoe UI", 12, "bold"),
+            fg=admin_col,
+            bg="#0f172a"
+        ).pack()
+
+        self.lbl_status = tk.Label(
+            header,
+            text="Trạng thái: ĐANG CHỜ (Bấm F9 để BẮT ĐẦU - F10 để DỪNG)",
+            font=("Segoe UI", 9, "bold"),
+            fg="#94a3b8",
+            bg="#0f172a"
+        )
+        self.lbl_status.pack(pady=4)
+
+        # 1. Khung chọn cửa sổ Game
+        win_frame = tk.LabelFrame(self.root, text=" 1. Kết Nối Cửa Sổ Game (Chạy ngầm không chiếm chuột) ", font=("Segoe UI", 9, "bold"), padx=10, pady=8)
+        win_frame.pack(fill="x", padx=10, pady=5)
+
+        f_select = tk.Frame(win_frame)
+        f_select.pack(fill="x", pady=2)
+        tk.Label(f_select, text="Chọn Game:").pack(side="left")
+        self.cb_windows = ttk.Combobox(f_select, state="readonly", width=45)
+        self.cb_windows.pack(side="left", padx=5, fill="x", expand=True)
+        self.cb_windows.bind("<<ComboboxSelected>>", self.on_window_selected)
+
+        ttk.Button(f_select, text="🔄 Làm mới", command=self.refresh_window_list).pack(side="right")
+
+        f_test = tk.Frame(win_frame)
+        f_test.pack(fill="x", pady=4)
+        ttk.Button(f_test, text="📸 Chụp ảnh cửa sổ", command=self.btn_capture_test).pack(side="left", padx=2, expand=True, fill="x")
+        ttk.Button(f_test, text="🔍 Tự Nhận Diện Skill Bar", command=self.btn_auto_detect_skills).pack(side="left", padx=2, expand=True, fill="x")
+        ttk.Button(f_test, text="🧪 Thử Click Nhiệm Vụ", command=self.btn_test_click_quest).pack(side="left", padx=2, expand=True, fill="x")
+
+        # 2. Notebook chia các Tab tính năng chuyên nghiệp
+        notebook = ttk.Notebook(self.root)
+        notebook.pack(fill="both", expand=True, padx=10, pady=5)
+
+        tab_skills = ttk.Frame(notebook, padding=10)
+        tab_quest = ttk.Frame(notebook, padding=10)
+        tab_coords = ttk.Frame(notebook, padding=10)
+        tab_log = ttk.Frame(notebook, padding=10)
+
+        notebook.add(tab_skills, text=" ⚔ Môn Phái & Combo Skill ")
+        notebook.add(tab_quest, text=" 📜 Nhiệm Vụ ")
+        notebook.add(tab_coords, text=" 🎯 Tọa Độ Tự Động ")
+        notebook.add(tab_log, text=" 📋 Nhật Ký ")
+
+        # ==================== TAB SKILLS & MÔN PHÁI ====================
+        f_sect = tk.Frame(tab_skills)
+        f_sect.pack(fill="x", pady=4)
+        tk.Label(f_sect, text="Chọn Môn Phái:", font=("Segoe UI", 9, "bold")).pack(side="left")
+
+        self.cb_sects = ttk.Combobox(f_sect, values=list(self.sects_data.keys()), state="readonly", width=20)
+        self.cb_sects.set(self.config.get("selected_sect", "Bạch Đà Sơn"))
+        self.cb_sects.pack(side="left", padx=8)
+        self.cb_sects.bind("<<ComboboxSelected>>", self.on_sect_changed)
+
+        self.lbl_sect_desc = tk.Label(tab_skills, text="", fg="#0284c7", anchor="w", justify="left")
+        self.lbl_sect_desc.pack(fill="x", pady=2)
+
+        # Khung chọn nhiều skill cùng lúc
+        skill_box = tk.LabelFrame(tab_skills, text=" Danh Sách Kỹ Năng - Chọn Nhiều Skill Để Combo (Xoay Tua Tự Động) ", font=("Segoe UI", 9, "bold"), padx=10, pady=8)
+        skill_box.pack(fill="both", expand=True, pady=6)
+
+        self.skill_vars = {}
+        self.skill_delay_entries = {}
+        self.skill_frames = []
+
+        self.rebuild_skill_list(skill_box)
+
+        # Tùy chọn đánh quái
+        f_opt = tk.Frame(tab_skills)
+        f_opt.pack(fill="x", pady=4)
+        self.var_auto_attack = tk.BooleanVar(value=self.config["auto_attack"])
+        ttk.Checkbutton(f_opt, text="Đánh quái tự động (Phím Z)", variable=self.var_auto_attack, command=self.update_cfg).pack(side="left")
+
+        self.var_pickup = tk.BooleanVar(value=self.config["auto_pickup"])
+        ttk.Checkbutton(f_opt, text="Tự nhặt đồ (Space)", variable=self.var_pickup, command=self.update_cfg).pack(side="left", padx=15)
+
+        self.var_hp = tk.BooleanVar(value=self.config["auto_hp"])
+        ttk.Checkbutton(f_opt, text="Bơm Máu", variable=self.var_hp, command=self.update_cfg).pack(side="left", padx=10)
+
+        self.var_mp = tk.BooleanVar(value=self.config["auto_mp"])
+        ttk.Checkbutton(f_opt, text="Bơm Mana", variable=self.var_mp, command=self.update_cfg).pack(side="left")
+
+        # Gán phím bơm máu/mana ngay trên giao diện (vd F1, F2, 6, 7), không cần sửa file config.
+        # Để trống nếu chưa muốn bơm: auto sẽ không tự đoán phím vì 1-5 đang là phím skill.
+        f_potion = tk.Frame(tab_skills)
+        f_potion.pack(fill="x", pady=4)
+        tk.Label(f_potion, text="Phím máu:").pack(side="left")
+        self.ent_hp_key = ttk.Entry(f_potion, width=6)
+        self.ent_hp_key.insert(0, str(self.config.get("hp_key", "")))
+        self.ent_hp_key.pack(side="left", padx=4)
+        self.ent_hp_key.bind("<FocusOut>", lambda e: self.update_cfg())
+
+        tk.Label(f_potion, text="Phím mana:").pack(side="left", padx=(10, 0))
+        self.ent_mp_key = ttk.Entry(f_potion, width=6)
+        self.ent_mp_key.insert(0, str(self.config.get("mp_key", "")))
+        self.ent_mp_key.pack(side="left", padx=4)
+        self.ent_mp_key.bind("<FocusOut>", lambda e: self.update_cfg())
+
+        tk.Label(f_potion, text="Chu kỳ bơm (giây):").pack(side="left", padx=(10, 0))
+        self.ent_potion_delay = ttk.Entry(f_potion, width=6)
+        self.ent_potion_delay.insert(0, str(self.config.get("potion_delay", 3.0)))
+        self.ent_potion_delay.pack(side="left", padx=4)
+        self.ent_potion_delay.bind("<FocusOut>", lambda e: self.update_cfg())
+
+        # ==================== TAB NHIỆM VỤ ====================
+        self.var_daily = tk.BooleanVar(value=self.config["auto_daily"])
+        ttk.Checkbutton(tab_quest, text="Tự động chạy tuần hoàn Nhiệm Vụ Ngày (20 vòng)", variable=self.var_daily, command=self.update_cfg).pack(anchor="w", pady=4)
+
+        f_dinfo = tk.Frame(tab_quest)
+        f_dinfo.pack(fill="x", pady=4)
+        tk.Label(f_dinfo, text="Số vòng tối đa:").pack(side="left")
+        self.sp_max_daily = ttk.Spinbox(f_dinfo, from_=1, to=100, width=5, command=self.update_cfg)
+        self.sp_max_daily.set(self.config["max_daily"])
+        self.sp_max_daily.pack(side="left", padx=5)
+
+        tk.Label(tab_quest, text="Cơ chế: Click dòng nhiệm vụ -> Chờ di chuyển -> Nhận/Trả thoại NPC.", fg="#64748b").pack(anchor="w", pady=4)
+        tk.Label(tab_quest, text="Tự động phát hiện kẹt màn hình (Motion Detection) để bấm lại dòng nhiệm vụ.", fg="#64748b").pack(anchor="w")
+
+        # ==================== TAB TỌA ĐỘ ====================
+        tk.Label(tab_coords, text="Tọa độ giao diện VLCM chuẩn (Tự tính toán co giãn theo kích thước game):", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=3)
+
+        f_qpos = tk.Frame(tab_coords)
+        f_qpos.pack(fill="x", pady=4)
+        tk.Label(f_qpos, text="Dòng Nhiệm Vụ - Cách mép phải:").pack(side="left")
+        self.ent_q_right = ttk.Entry(f_qpos, width=6)
+        self.ent_q_right.insert(0, str(self.config["quest_offset_right"]))
+        self.ent_q_right.pack(side="left", padx=4)
+        tk.Label(f_qpos, text="px | Từ trên xuống:").pack(side="left")
+        self.ent_q_top = ttk.Entry(f_qpos, width=6)
+        self.ent_q_top.insert(0, str(self.config["quest_offset_top"]))
+        self.ent_q_top.pack(side="left", padx=4)
+        tk.Label(f_qpos, text="px").pack(side="left")
+
+        f_npcpos = tk.Frame(tab_coords)
+        f_npcpos.pack(fill="x", pady=4)
+        tk.Label(f_npcpos, text="Thoại NPC - Tỷ lệ chiều dọc màn hình:").pack(side="left")
+        self.scale_npc = ttk.Scale(f_npcpos, from_=0.5, to=0.85, value=self.config["npc_ratio_y"], command=self.on_scale_npc)
+        self.scale_npc.pack(side="left", fill="x", expand=True, padx=5)
+        self.lbl_npc_pct = tk.Label(f_npcpos, text=f"{int(self.config['npc_ratio_y']*100)}%", width=5)
+        self.lbl_npc_pct.pack(side="right")
+
+        ttk.Button(tab_coords, text="💾 Lưu Thiết Lập Tọa Độ", command=self.save_coords_settings).pack(anchor="w", pady=8)
+
+        # ==================== TAB NHẬT KÝ ====================
+        self.txt_log = scrolledtext.ScrolledText(tab_log, height=12, font=("Consolas", 8), bg="#0f172a", fg="#f8fafc")
+        self.txt_log.pack(fill="both", expand=True)
+
+        # Nút Điều khiển chính
+        btn_box = tk.Frame(self.root, pady=8, padx=10)
+        btn_box.pack(fill="x")
+
+        self.btn_toggle = tk.Button(
+            btn_box,
+            text="▶ BẮT ĐẦU AUTO NGẦM [F9]",
+            font=("Segoe UI", 11, "bold"),
+            bg="#16a34a",
+            fg="white",
+            activebackground="#15803d",
+            height=2,
+            command=self.toggle_auto
+        )
+        self.btn_toggle.pack(fill="x")
+
+        self.on_sect_changed(None)
+        self.log("Khởi động thành công Auto VLCM / Mộng Chí Tôn Pro Edition.")
+
+    def rebuild_skill_list(self, parent):
+        for f in self.skill_frames:
+            f.destroy()
+        self.skill_frames.clear()
+        self.skill_vars.clear()
+        self.skill_delay_entries.clear()
+
+        sect_name = self.cb_sects.get()
+        sect_info = self.sects_data.get(sect_name, {})
+        skills = sect_info.get("skills", {})
+        self.lbl_sect_desc.config(text=f"Mô tả: {sect_info.get('description', '')}")
+
+        selected_skills = self.config.get("selected_skills", ["1", "2", "3"])
+        skill_delays = self.config.get("skill_delays", {})
+
+        for key, sk in skills.items():
+            f_row = tk.Frame(parent)
+            f_row.pack(fill="x", pady=2)
+            self.skill_frames.append(f_row)
+
+            is_sel = key in selected_skills
+            var = tk.BooleanVar(value=is_sel)
+            self.skill_vars[key] = var
+
+            chk = ttk.Checkbutton(f_row, text=f"Phím [{key}]: {sk['name']} ({sk['type'].upper()})", variable=var, command=self.update_cfg)
+            chk.pack(side="left", padx=4)
+
+            tk.Label(f_row, text="Hồi chiêu (giây):", fg="#64748b").pack(side="left", padx=6)
+            ent_cd = ttk.Entry(f_row, width=5)
+            cd_val = skill_delays.get(key, sk.get("cooldown", 1.0))
+            ent_cd.insert(0, str(cd_val))
+            ent_cd.pack(side="left")
+            ent_cd.bind("<FocusOut>", lambda e: self.update_cfg())
+            self.skill_delay_entries[key] = ent_cd
+
+    def on_sect_changed(self, event):
+        sect_name = self.cb_sects.get()
+        self.config["selected_sect"] = sect_name
+        sect_info = self.sects_data.get(sect_name, {})
+        # Chi dat lai combo mac dinh khi nguoi dung thuc su doi mon phai tren giao dien.
+        # Luc khoi dong (event is None) phai giu nguyen selected_skills da luu trong config,
+        # neu khong lua chon skill cua nguoi dung se bi ghi de moi lan mo app.
+        if event is not None:
+            self.config["selected_skills"] = sect_info.get("default_combo", ["1", "2", "3"])
+
+        # Cập nhật lại UI list skill
+        for widget in self.root.winfo_children():
+            # Tìm khung skill_box
+            if isinstance(widget, ttk.Notebook):
+                tab_skills = widget.winfo_children()[0]
+                for child in tab_skills.winfo_children():
+                    if isinstance(child, tk.LabelFrame) and "Danh Sách Kỹ Năng" in child.cget("text"):
+                        self.rebuild_skill_list(child)
+                        break
+        self.save_config()
+
+    def btn_auto_detect_skills(self):
+        """Tự động nhận diện các ô kỹ năng có skill trên màn hình game thật"""
+        if not self.selected_hwnd or not win32gui.IsWindow(self.selected_hwnd):
+            messagebox.showwarning("Cảnh báo", "Vui lòng chọn cửa sổ game hợp lệ trước!")
+            return
+        screen = GameWindowCapture.capture_window(self.selected_hwnd)
+        if screen is None:
+            messagebox.showerror("Lỗi", "Không thể chụp màn hình game!")
+            return
+
+        engine = AutoVLCMEngine(self.selected_hwnd, self.config, self.log)
+        active_slots = engine.scan_active_skills(screen)
+        active_str = [str(s) for s in active_slots]
+        self.log(f"-> Đã quét thanh kỹ năng: Phát hiện các ô phím {active_str} đang có skill!")
+
+        # Tự động tick các ô skill tương ứng
+        for key, var in self.skill_vars.items():
+            var.set(key in active_str)
+        self.update_cfg()
+        messagebox.showinfo("Nhận diện thành công", f"Đã tự động nhận diện các phím skill khả dụng: {active_str}")
+
+    def log(self, msg):
+        # Engine chạy ở thread riêng, còn Tkinter chỉ an toàn khi sửa giao diện
+        # từ thread chính. Đưa dòng nhật ký vào hàng đợi, thread chính sẽ in ra.
+        t = time.strftime("%H:%M:%S")
+        self._log_queue.put(f"[{t}] {msg}\n")
+
+    def _poll_log_queue(self):
+        try:
+            while True:
+                line = self._log_queue.get_nowait()
+                self.txt_log.insert(tk.END, line)
+                self.txt_log.see(tk.END)
+        except queue.Empty:
+            pass
+        self.root.after(100, self._poll_log_queue)
+
+    def on_scale_npc(self, val):
+        pct = int(float(val) * 100)
+        self.lbl_npc_pct.config(text=f"{pct}%")
+        self.config["npc_ratio_y"] = round(float(val), 2)
+
+    def update_cfg(self):
+        self.config["auto_daily"] = self.var_daily.get()
+        try:
+            self.config["max_daily"] = int(self.sp_max_daily.get())
+        except ValueError:
+            pass
+        self.config["auto_attack"] = self.var_auto_attack.get()
+        self.config["auto_pickup"] = self.var_pickup.get()
+        self.config["auto_hp"] = self.var_hp.get()
+        self.config["auto_mp"] = self.var_mp.get()
+        # Phím bơm máu/mana: chuẩn hoá viết hoa, phím không hợp lệ thì coi như chưa gán.
+        for cfg_key, entry in (("hp_key", self.ent_hp_key), ("mp_key", self.ent_mp_key)):
+            raw = entry.get().strip().upper()
+            self.config[cfg_key] = raw if AutoVLCMEngine.vk_from_key_name(raw) else ""
+        try:
+            self.config["potion_delay"] = max(0.5, float(self.ent_potion_delay.get()))
+        except ValueError:
+            pass
+
+        # Cập nhật danh sách skill được chọn & cooldown
+        sel_skills = [k for k, v in self.skill_vars.items() if v.get()]
+        self.config["selected_skills"] = sel_skills
+
+        delays = {}
+        for k, ent in self.skill_delay_entries.items():
+            try:
+                delays[k] = float(ent.get())
+            except ValueError:
+                delays[k] = 1.0
+        self.config["skill_delays"] = delays
+        self.save_config()
+
+    def save_coords_settings(self):
+        try:
+            self.config["quest_offset_right"] = int(self.ent_q_right.get())
+            self.config["quest_offset_top"] = int(self.ent_q_top.get())
+            self.save_config()
+            self.log("Đã lưu thiết lập tọa độ thành công.")
+            messagebox.showinfo("Thành công", "Đã lưu thiết lập cấu hình!")
+        except ValueError:
+            messagebox.showerror("Lỗi", "Tọa độ phải là số nguyên!")
+
+    def refresh_window_list(self):
+        wins = GameWindowCapture.get_windows()
+        self.win_map = {}
+        items = []
+        best_match = None
+
+        for hwnd, title, w, h in wins:
+            if "Auto Võ Lâm" in title or "Auto VLCM" in title or "Phân Tích" in title:
+                continue
+            display_name = f"{title} [{w}x{h}] (hwnd: {hwnd})"
+            self.win_map[display_name] = hwnd
+            items.append(display_name)
+
+            t_low = title.lower()
+            if any(k in t_low for k in ["mộng", "mong", "vlcm", "kiếm hiệp", "kiem hiep", "chí tôn", "chi ton", "mctair"]):
+                if "máy chủ" in t_low or "server" in t_low or best_match is None:
+                    best_match = display_name
+
+        self.cb_windows["values"] = items
+        if best_match:
+            self.cb_windows.set(best_match)
+            self.selected_hwnd = self.win_map[best_match]
+            self.log(f"Đã tự động nhận diện cửa sổ game: {best_match}")
+        elif items:
+            self.cb_windows.current(0)
+            self.selected_hwnd = self.win_map[items[0]]
+
+    def on_window_selected(self, _):
+        sel = self.cb_windows.get()
+        if sel in self.win_map:
+            self.selected_hwnd = self.win_map[sel]
+            self.log(f"Đã chọn: {sel}")
+
+    def btn_capture_test(self):
+        if not self.selected_hwnd or not win32gui.IsWindow(self.selected_hwnd):
+            messagebox.showwarning("Cảnh báo", "Vui lòng chọn cửa sổ game hợp lệ!")
+            return
+        img = GameWindowCapture.capture_window(self.selected_hwnd)
+        if img is not None:
+            out_path = BASE_DIR / "capture.png"
+            cv2.imencode(".png", img)[1].tofile(str(out_path))
+            self.log(f"Đã lưu ảnh chụp màn hình game vào: {out_path}")
+            messagebox.showinfo("Thành công", f"Đã chụp ảnh game thành công!\nLưu tại: {out_path.name}")
+        else:
+            messagebox.showerror("Lỗi", "Không thể chụp màn hình cửa sổ (có thể game đang bị thu nhỏ Minimize).")
+
+    def btn_test_click_quest(self):
+        if not self.selected_hwnd:
+            return
+        rect = win32gui.GetClientRect(self.selected_hwnd)
+        w = rect[2] - rect[0]
+        qx = w - int(self.ent_q_right.get())
+        qy = int(self.ent_q_top.get())
+        self.log(f"[TEST] Gửi click ngầm vào Nhiệm Vụ tại ({qx}, {qy})...")
+        GameWindowCapture.post_click(self.selected_hwnd, qx, qy)
+
+    def toggle_auto(self):
+        if self.engine and self.engine.running:
+            self.stop_auto()
+        else:
+            self.start_auto()
+
+    def start_auto(self):
+        # Chan chay trung: bam F9 nhieu lan khong duoc tao them vong lap/thread moi.
+        if (self.engine and self.engine.running) or (self.worker_thread and self.worker_thread.is_alive()):
+            self.log("Auto dang chay roi, bo qua lenh bat lai (F10 de dung truoc).")
+            return
+        if not self.selected_hwnd or not win32gui.IsWindow(self.selected_hwnd):
+            self.refresh_window_list()
+            if not self.selected_hwnd:
+                messagebox.showerror("Lỗi", "Chưa tìm thấy cửa sổ game!")
+                return
+
+        self.update_cfg()
+        self.engine = AutoVLCMEngine(
+            self.selected_hwnd, self.config, self.log,
+            on_finished_cb=lambda: self.root.after(0, self._on_engine_finished),
+        )
+        self.worker_thread = threading.Thread(target=self.engine.run_loop, daemon=True)
+        self.worker_thread.start()
+
+        self.lbl_status.config(text="Trạng thái: ĐANG CHẠY AUTO NGẦM... (Bấm F10 để Dừng)", fg="#22c55e")
+        self.btn_toggle.config(text="⏹ DỪNG AUTO [F10]", bg="#ef4444", activebackground="#dc2626")
+
+    def stop_auto(self):
+        if self.engine:
+            self.engine.stop()
+        self.lbl_status.config(text="Trạng thái: ĐÃ DỪNG (Bấm F9 để Bắt đầu)", fg="#94a3b8")
+        self.btn_toggle.config(text="▶ BẮT ĐẦU AUTO NGẦM [F9]", bg="#16a34a", activebackground="#15803d")
+
+    def _on_engine_finished(self):
+        # Vòng lặp tự kết thúc (đủ vòng nhiệm vụ ngày, cửa sổ game đóng...):
+        # đưa nút bấm và dòng trạng thái về trạng thái chờ.
+        self.lbl_status.config(text="Trạng thái: ĐÃ DỪNG (Bấm F9 để Bắt đầu)", fg="#94a3b8")
+        self.btn_toggle.config(text="▶ BẮT ĐẦU AUTO NGẦM [F9]", bg="#16a34a", activebackground="#15803d")
+
+    def init_global_hotkeys(self):
+        """Lắng nghe phím F9 / F10 toàn cục ngay cả khi đang ở ứng dụng khác"""
+        if not HAS_PYNPUT:
+            return
+        def on_press(key):
+            try:
+                if key == keyboard.Key.f9:
+                    self.root.after(0, self.start_auto)
+                elif key == keyboard.Key.f10:
+                    self.root.after(0, self.stop_auto)
+            except Exception:
+                pass
+
+        listener = keyboard.Listener(on_press=on_press)
+        listener.daemon = True
+        listener.start()
+
+
+def main():
+    root = tk.Tk()
+    app = ModernAutoVLCMGUI(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

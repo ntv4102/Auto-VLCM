@@ -1,0 +1,10 @@
+# Thu vien cho ban chinh auto_vlcm_master.py (chay bang Chay_Auto_Pro.bat)
+pywin32
+opencv-python
+numpy
+pynput
+
+# Thu vien bo sung cho cac ban cu (auto_vlcm.py, auto_vlcm_pro.py, auto_vlcm_vision.py)
+pyautogui
+mss
+Pillow

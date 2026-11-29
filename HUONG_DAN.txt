@@ -1,0 +1,35 @@
+========================================================================
+    HƯỚNG DẪN SỬ DỤNG AUTO VLCM - CHẾ ĐỘ CLICK NGẦM (BACKGROUND)
+========================================================================
+
+1. CƠ CHẾ CLICK NGẦM (KHÔNG CHIẾM CHUỘT):
+   - Chuột của bạn HOÀN TOÀN TỰ DO. Bạn có thể vừa bật auto vừa lướt web,
+     xem YouTube, chat Zalo hoặc làm việc khác bình thường.
+   - Lệnh click và phím (Z đánh quái ở bản master, Space nhặt đồ, 1-5 dùng skill) được gửi trực tiếp vào cửa sổ game
+     qua Windows API (PostMessage) mà không hề di chuyển con trỏ chuột của bạn!
+
+2. TỌA ĐỘ RESPONSIVE TỰ ĐỘNG:
+   - Tool tự động lấy kích thước cửa sổ game (Client Width x Height).
+   - Tự động tính toán vị trí chuẩn của VLCM:
+     * Dòng Nhiệm Vụ: Cách mép phải 145px, mép trên 270px (dưới Mini-map).
+     * Nút Trả NPC: Nằm ngay trục giữa màn hình, chiều dọc ở mức 68%.
+   - Bạn có thể bấm nút "🧪 Thử Click Ngầm" ngay trên giao diện để kiểm tra
+     nhân vật phản hồi mà chuột thật vẫn đứng yên.
+
+3. HƯỚNG DẪN SỬ DỤNG:
+   - Nhấp đúp vào file "Chay_Auto_Pro.bat" trong thư mục project (bản master), hoặc "Chay_Auto.bat" (bản background). Nên chuột phải chọn "Run as administrator".
+   - Bấm nút "🔍 Tự Tìm Cửa Sổ Game" (Tool sẽ tự nhận diện Mộng Kiếm Hiệp).
+   - Bấm [F9] để BẮT ĐẦU CHẠY NGẦM.
+   - Bấm [F10] để DỪNG AUTO bất kỳ lúc nào.
+
+4. BƠM MÁU / MANA:
+   - Điền phím bơm vào ô "Phím máu" và "Phím mana" trên giao diện (ví dụ F1, F2, 6, 7),
+     đúng với phím bạn đã gán bình máu/mana trong game. Để trống thì auto sẽ không bơm.
+   - "Chu kỳ bơm (giây)" là khoảng cách giữa hai lần bơm.
+
+5. ĐẾM VÒNG NHIỆM VỤ NGÀY & HỒI SINH (cần ảnh mẫu nút bấm):
+   - Chụp ảnh nút "Hoàn thành / Trả nhiệm vụ" của NPC, lưu vào thư mục templates
+     với tên chứa chữ "hoanthanh", ví dụ: templates/npc_hoanthanh.png
+   - Chụp ảnh nút hồi sinh khi nhân vật chết, lưu tên: templates/hoi_sinh.png
+   - Khi có ảnh mẫu nút hoàn thành, auto sẽ tự đếm vòng và dừng khi đủ số vòng tối đa.
+     Chưa có ảnh mẫu thì phần đếm vòng chưa hoạt động (nhật ký sẽ cảnh báo).

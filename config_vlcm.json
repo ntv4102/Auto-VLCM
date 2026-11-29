@@ -1,0 +1,30 @@
+{
+    "selected_sect": "Toàn Chân Giáo",
+    "selected_skills": [
+        "1",
+        "2",
+        "3"
+    ],
+    "skill_delays": {
+        "1": 0.5,
+        "2": 1.2,
+        "3": 2.5,
+        "4": 4.0,
+        "5": 6.0
+    },
+    "quest_offset_right": 145,
+    "quest_offset_top": 270,
+    "npc_ratio_y": 0.68,
+    "motion_threshold": 2.2,
+    "auto_attack": true,
+    "attack_interval": 1.5,
+    "use_skills": true,
+    "auto_pickup": true,
+    "auto_hp": true,
+    "auto_mp": true,
+    "hp_key": "",
+    "mp_key": "",
+    "potion_delay": 3.0,
+    "auto_daily": false,
+    "max_daily": 20
+}

@@ -1,0 +1,16 @@
+{
+    "daily": false,
+    "main": true,
+    "auto_attack": true,
+    "pickup": true,
+    "auto_hp": true,
+    "auto_mp": true,
+    "p1": {
+        "x": null,
+        "y": null
+    },
+    "p2": {
+        "x": null,
+        "y": null
+    }
+}

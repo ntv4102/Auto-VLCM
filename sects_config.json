@@ -1,0 +1,46 @@
+{
+    "Toàn Chân Giáo": {
+        "description": "Toàn Chân Giáo - Phong thái thoát tục, kiếm khí biến hóa Âm Dương Thái Cực",
+        "default_combo": ["1", "2", "3"],
+        "skills": {
+            "1": {"name": "Thuần Dương Kiếm Quyết", "cooldown": 0.5, "type": "Đơn thể"},
+            "2": {"name": "Thái Ất Kiếm Quyết", "cooldown": 1.2, "type": "Đơn thể / Tốc kích"},
+            "3": {"name": "Lưỡng Nghi Vạn Tượng", "cooldown": 2.5, "type": "Phạm vi / Quần công"},
+            "4": {"name": "Tam Hoa Tụ Đỉnh", "cooldown": 4.0, "type": "Buff / Hỗ trợ"},
+            "5": {"name": "Thất Tinh Kiếm Trận", "cooldown": 6.0, "type": "Đại chiêu / Trận pháp"}
+        }
+    },
+    "Thiếu Lâm Tự": {
+        "description": "Bắc Tôn Thiếu Lâm - Côn pháp uy mãnh, càn lướt dũng mãnh, sinh lực dồi dào",
+        "default_combo": ["1", "2", "3"],
+        "skills": {
+            "1": {"name": "Vi Đà Côn Pháp", "cooldown": 0.5, "type": "Đơn thể"},
+            "2": {"name": "Canh Phong Tảo Diệp", "cooldown": 1.2, "type": "Đơn thể / Đánh lùi"},
+            "3": {"name": "Chiến Thiên Phục Ma", "cooldown": 2.5, "type": "Phạm vi / Quần công"},
+            "4": {"name": "Đại Kim Cang Lực", "cooldown": 4.0, "type": "Buff / Bạo kích"},
+            "5": {"name": "Sư Tử Hống", "cooldown": 6.0, "type": "Khống chế / Định thân"}
+        }
+    },
+    "Cổ Mộ Phái": {
+        "description": "Cổ Mộ Phái - Xuất trần thoát tục, thân pháp ảo diệu, né tránh tuyệt hảo",
+        "default_combo": ["1", "2", "3"],
+        "skills": {
+            "1": {"name": "Ngọc Nữ Kiếm Quyết", "cooldown": 0.5, "type": "Đơn thể"},
+            "2": {"name": "Thiên La Địa Võng", "cooldown": 1.2, "type": "Đơn thể / Tốc đánh"},
+            "3": {"name": "Ám Nhiên Tiêu Hồn", "cooldown": 2.5, "type": "Phạm vi / Quần công"},
+            "4": {"name": "Ngọc Nữ Tâm Kinh", "cooldown": 4.0, "type": "Buff / Né tránh"},
+            "5": {"name": "Cửu Âm Thần Kiếm", "cooldown": 6.0, "type": "Đại chiêu / Bạo kích"}
+        }
+    },
+    "Đào Hoa Đảo": {
+        "description": "Đào Hoa Đảo - Kỳ môn độn giáp, kiếm pháp hoa mỹ, bạo kích tuyệt đỉnh",
+        "default_combo": ["1", "2", "3"],
+        "skills": {
+            "1": {"name": "Lạc Anh Kiếm Quyết", "cooldown": 0.5, "type": "Đơn thể"},
+            "2": {"name": "Đạn Chỉ Thần Thông", "cooldown": 1.2, "type": "Đơn thể / Tầm xa"},
+            "3": {"name": "Bích Hải Triều Sinh", "cooldown": 2.5, "type": "Phạm vi / Quần công"},
+            "4": {"name": "Kỳ Môn Độn Giáp", "cooldown": 4.0, "type": "Buff / Xuyên giáp"},
+            "5": {"name": "Ngọc Tiêu Thần Kiếm", "cooldown": 6.0, "type": "Đại chiêu / Sát thương lớn"}
+        }
+    }
+}
